@@ -1444,8 +1444,16 @@ function filesFromSnapshot(inmate, snapshot = loopFileSnapshot) {
   const parts = Array.isArray(snapshot?.parts) ? snapshot.parts : [];
   if (templateMode === 'weekly') {
     const all = currentSendableFiles(inmate);
-    if (!keys.length) return [];
-    return all.filter((file, index) => keys.includes(`${file.part}:${file.filename || index}`));
+    if (!keys.length && !parts.length) return [];
+    const byKey = all.filter((file, index) =>
+      keys.includes(`${file.part}:${file.filename || index}`)
+    );
+    if (byKey.length) return byKey;
+    // Auto-send often snapshots before weekly filenames load; part numbers still match.
+    if (parts.length) {
+      return all.filter((file) => parts.includes(String(file.part)));
+    }
+    return [];
   }
   const all = inmate?.inmate_exchange?.sendable || [];
   if (!keys.length && !parts.length) return [];
@@ -1468,17 +1476,16 @@ function currentSendableFiles(inmate) {
 
 function buildTemplatePayload(inmate = selectedInmate(), snapshot = null) {
   if (templateMode === 'weekly') {
-    const all = (weeklyCache.updates || []).map((file, index) => ({
+    const resolved = snapshot
+      ? filesFromSnapshot(inmate, snapshot)
+      : selectedExchangeFiles(inmate);
+    const files = (resolved || []).map((file, index) => ({
       part: file.part || index + 1,
       filename: file.filename || `weekly-${index + 1}.txt`,
       url: file.url,
       characters: file.characters ?? null,
       league: file.league || weeklyLeague,
     }));
-    const keys = snapshot?.keys || selectedFileKeys;
-    const files = keys.length
-      ? all.filter((file, index) => keys.includes(`${file.part}:${file.filename || index}`))
-      : [];
     return {
       mode: 'weekly',
       league: weeklyLeague,
@@ -1542,30 +1549,32 @@ function withContinuationPrefix(text, order = 1) {
 }
 
 /**
- * Re-fetch corrlinks-accounts so daily file URLs match SportsData now.
- * Weekly mode keeps its own weekly endpoint.
+ * Refresh the active template source before Copy/Download.
+ * Daily → corrlinks-accounts. Weekly → weekly API (never remap onto daily parts).
  */
-async function refreshDailyFilesFromCorrlinksAccounts() {
-  if (templateMode !== 'daily') return selectedInmate();
+async function refreshActiveTemplateFiles() {
+  if (templateMode === 'weekly') {
+    await loadWeeklyTemplate({ force: true });
+    return selectedInmate();
+  }
   await syncCorrlinksAccountsQuiet({ reason: 'preflight', force: true });
   return selectedInmate();
 }
 
 function matchSendableFile(inmate, file, order = 1) {
-  const sendable = inmate?.inmate_exchange?.sendable || [];
+  // Must use current template list — weekly part 1 is cfb-weekly.txt, not daily File 1.
+  const sendable = currentSendableFiles(inmate);
   const partNum = Number(file?.part) > 0 ? Number(file.part) : order;
   const filename = String(file?.filename || '');
   return (
-    sendable.find(
-      (f) =>
-        (filename && f.filename === filename) ||
-        (Number(f.part) > 0 && Number(f.part) === partNum)
-    ) || file
+    (filename && sendable.find((f) => f.filename === filename)) ||
+    sendable.find((f) => Number(f.part) > 0 && Number(f.part) === partNum) ||
+    file
   );
 }
 
 async function copySendableFile(file, { order = 1 } = {}) {
-  const inmate = await refreshDailyFilesFromCorrlinksAccounts();
+  const inmate = await refreshActiveTemplateFiles();
   const live = matchSendableFile(inmate, file, order);
   const filename = live?.filename || file?.filename || `part-${order}.txt`;
   if (!live?.url) {
@@ -1597,7 +1606,7 @@ async function copySendableFile(file, { order = 1 } = {}) {
 }
 
 async function downloadSendableFile(file, { order = 1 } = {}) {
-  const inmate = await refreshDailyFilesFromCorrlinksAccounts();
+  const inmate = await refreshActiveTemplateFiles();
   const live = matchSendableFile(inmate, file, order);
   const filename = live?.filename || file?.filename || `part-${order}.txt`;
   if (!live?.url) {
@@ -1605,7 +1614,8 @@ async function downloadSendableFile(file, { order = 1 } = {}) {
     return;
   }
   const inmateId = inmate?.inmate_id || inmate?.id || 'inmate';
-  const suggestedName = `${inmateId}-${filename}`.replace(/[^\w.\-]+/g, '_');
+  const prefix = templateMode === 'weekly' ? `${weeklyLeague}-weekly` : inmateId;
+  const suggestedName = `${prefix}-${filename}`.replace(/[^\w.\-]+/g, '_');
   const partNum = Number(live?.part) > 0 ? Number(live.part) : order;
   setStatusHint(`Downloading ${filename}…`);
   try {
@@ -3117,7 +3127,7 @@ async function startCorrlinksLogin(options = {}) {
   // Daily send/login: file list + URLs only from latest corrlinks-accounts.
   if (templateMode === 'daily') {
     inmate =
-      (await refreshDailyFilesFromCorrlinksAccounts()) || selectedInmate() || inmate;
+      (await refreshActiveTemplateFiles()) || selectedInmate() || inmate;
     assignment = resolveInmateLoginAssignment(inmate);
     if (!assignment?.ready) {
       const message = assignment?.reason || 'Selected inmate has no usable CorrLinks account';
@@ -4651,6 +4661,21 @@ async function startInmateLoop(options = {}) {
     if (!accountsVerifiedOnce) return;
   }
 
+  // Weekly auto-send used to snapshot Daily checkboxes first, then load CFB —
+  // keys like "1:inmate.txt" never matched "1:cfb-weekly.txt" → every recipient failed.
+  if (templateMode === 'weekly') {
+    await loadWeeklyTemplate({ force: true });
+    if (!weeklyCache.updates?.length) {
+      const detail = weeklyCache.message || `No ${weeklyLeague} weekly file available`;
+      toast(detail, 'error');
+      log(detail, 'error');
+      return;
+    }
+    const preview = selectedInmate() || accounts[0] || null;
+    if (preview) renderAccountMeta(preview);
+    else renderFilesList(currentSendableFiles(null));
+  }
+
   // Capture checked files before the loop switches inmates (which re-renders the list).
   loopFileSnapshot = snapshotFileSelection();
   loopRunStartedAt = new Date().toISOString();
@@ -4684,20 +4709,6 @@ async function startInmateLoop(options = {}) {
     updateActionButtons();
     toast('No CorrLinks accounts with credentials', 'error');
     return;
-  }
-  if (templateMode === 'weekly') {
-    // Always re-fetch + prove storage TXT exists (API can list a URL that 404s).
-    await loadWeeklyTemplate({ force: true });
-    if (!loopStillActive(myGeneration)) return;
-    if (!weeklyCache.updates?.length) {
-      loopRunning = false;
-      loopPhase = 'error';
-      updateActionButtons();
-      const detail = weeklyCache.message || `No ${weeklyLeague} weekly file available`;
-      toast(detail, 'error');
-      log(detail, 'error');
-      return;
-    }
   }
 
   const probeTotal = uniqueAccounts.length;
