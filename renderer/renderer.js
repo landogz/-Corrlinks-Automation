@@ -4686,15 +4686,16 @@ async function startInmateLoop(options = {}) {
     return;
   }
   if (templateMode === 'weekly') {
-    if (!weeklyCache.updates?.length || weeklyCache.league !== weeklyLeague) {
-      await loadWeeklyTemplate({ force: true });
-    }
+    // Always re-fetch + prove storage TXT exists (API can list a URL that 404s).
+    await loadWeeklyTemplate({ force: true });
     if (!loopStillActive(myGeneration)) return;
     if (!weeklyCache.updates?.length) {
       loopRunning = false;
       loopPhase = 'error';
       updateActionButtons();
-      toast(`No ${weeklyLeague} weekly file available`, 'error');
+      const detail = weeklyCache.message || `No ${weeklyLeague} weekly file available`;
+      toast(detail, 'error');
+      log(detail, 'error');
       return;
     }
   }

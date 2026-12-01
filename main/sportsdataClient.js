@@ -593,19 +593,28 @@ class SportsDataClient {
     const payload = response.data.data || {};
     const list = Array.isArray(payload.updates) ? payload.updates : [];
     const updates = [];
+    const downloadErrors = [];
 
     for (let index = 0; index < list.length; index += 1) {
       const item = list[index];
       if (!item?.url || item.empty) continue;
       let characters = null;
-      if (withCharacters) {
-        try {
-          const file = await this.fetchExchangeFileText(item.url);
-          characters = file.characters;
-        } catch (_) {
-          characters = null;
-        }
+      // Always prove the storage TXT exists — API meta can list a URL that 404s.
+      try {
+        const file = await this.fetchExchangeFileText(item.url);
+        characters = file.characters;
+      } catch (error) {
+        const status = error?.response?.status;
+        const name =
+          item.filename || String(item.file || '').split('/').pop() || item.url;
+        downloadErrors.push(
+          status
+            ? `${name} HTTP ${status}`
+            : `${name}: ${error.message || String(error)}`
+        );
+        continue;
       }
+      if (!withCharacters) characters = null;
       const leagueCode = String(item.league || league || '').toUpperCase();
       const displayLeague =
         leagueCode === 'NCAAFB' || leagueCode === 'CFB' ? 'CFB' : leagueCode || 'Weekly';
@@ -632,7 +641,9 @@ class SportsDataClient {
         updates: [],
         week_start: payload.week_start || null,
         week_end: payload.week_end || null,
-        message: response.data.message || 'No weekly update files available',
+        message: downloadErrors.length
+          ? `Weekly file not ready on SportsData (${downloadErrors.join('; ')})`
+          : response.data.message || 'No weekly update files available',
       };
     }
 
