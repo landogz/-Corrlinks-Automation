@@ -4427,11 +4427,27 @@ async function waitLoopGap(ms, { current, total, nextLabel }) {
   return !loopAbort;
 }
 
+/** Keep in sync with shared/sendStatus.js (renderer has no node require). */
+function statusLooksSessionLost(status) {
+  if (!status) return false;
+  if (status.sessionLost) return true;
+  const blob = `${status.message || ''} ${status.recipient?.reason || ''}`;
+  return /session lost|landed on CorrLinks login|not logged in/i.test(blob);
+}
+
 function statusLooksGood(status, { requireSend = false } = {}) {
   if (!status) return false;
+  if (statusLooksSessionLost(status)) return false;
+  if (status.recipientIdMatched === false) return false;
   if (requireSend) {
-    // Any confirmed send counts — leftover failed parts stay listed for retry.
-    return Boolean(status.sent || Number(status.sendSummary?.sent) > 0);
+    const confirmedCount = Number(status.sendSummary?.sent) || 0;
+    const partsOk = Array.isArray(status.sentParts) && status.sentParts.length > 0;
+    const via = String(status.sendResult?.via || '');
+    const thisSendOk =
+      Boolean(status.sendResult?.ok) &&
+      /success-dialog|body-|sent-folder|dev-skip/i.test(via);
+    // Fresh confirmation only — never bare status.sent (leaks across setStatus merges).
+    return confirmedCount > 0 || partsOk || thisSendOk;
   }
   return Boolean(
     status.state === 'success' ||
@@ -4999,6 +5015,9 @@ async function startInmateLoop(options = {}) {
       if (viaSecond) viaSecondCount += 1;
       else viaPrimary += 1;
 
+      // Let CorrLinks finish cookie settle before the first compose URL.
+      await sleep(600);
+
       for (let r = 0; r < group.inmates.length; r += 1) {
         if (!loopStillActive(myGeneration)) {
           log(`Send loop force-stopped during ${accountLabel} after ${r}/${group.inmates.length}`, 'warn');
@@ -5017,18 +5036,56 @@ async function startInmateLoop(options = {}) {
           'info'
         );
         selectInmate(inmate.id);
+        // Clear UI leftover from the previous recipient before this send attempt.
+        clearLoopResultBanner();
         if (!filesForInmate.length) {
           failCount += 1;
           pushFailed(inmate, 'No checked sendable files for this inmate');
           log(`No checked files for ${recipLabel} — skipped`, 'warn');
           continue;
         }
-        const status = await startCorrlinksCompose(inmate, {
+        let status = await startCorrlinksCompose(inmate, {
           quietToast: true,
           send: true,
           fileSnapshot: loopFileSnapshot,
         });
         if (!loopStillActive(myGeneration)) break;
+        // Compose hit CorrLinks login — re-login once and retry this recipient.
+        if (
+          !statusLooksGood(status, { requireSend: true }) &&
+          statusLooksSessionLost(status)
+        ) {
+          log(
+            `Session lost on ${recipLabel} — resting ${LOOP_RELOGIN_REST_MS / 1000}s then re-login ${accountLabel}…`,
+            'warn'
+          );
+          await logoutCorrlinksQuiet();
+          const sessionRest = await waitLoopGap(LOOP_RELOGIN_REST_MS, {
+            current: i,
+            total: groups.length,
+            nextLabel: `${accountLabel} (session retry)`,
+          });
+          if (!sessionRest || !loopStillActive(myGeneration)) break;
+          loginStatus = await startCorrlinksAccountLogin(
+            {
+              email: group.email,
+              password: group.password,
+              secondEmail: null,
+              secondPassword: null,
+            },
+            { quietToast: true }
+          );
+          if (!loopStillActive(myGeneration)) break;
+          if (probeAccountUsable(loginStatus)) {
+            await sleep(600);
+            status = await startCorrlinksCompose(inmate, {
+              quietToast: true,
+              send: true,
+              fileSnapshot: loopFileSnapshot,
+            });
+            if (!loopStillActive(myGeneration)) break;
+          }
+        }
         if (statusLooksGood(status, { requireSend: true })) okCount += 1;
         else {
           failCount += 1;
@@ -5037,6 +5094,21 @@ async function startInmateLoop(options = {}) {
             status?.message || 'Send did not complete',
             status?.failedParts || null
           );
+          // Still logged out after retry — skip the rest of this account's recipients.
+          if (statusLooksSessionLost(status)) {
+            const skippedRest = group.inmates.slice(r + 1);
+            skippedRest.forEach((left) => {
+              failCount += 1;
+              pushFailed(left, 'Skipped — CorrLinks session lost on prior recipient');
+            });
+            if (skippedRest.length) {
+              log(
+                `Skipping ${skippedRest.length} remaining on ${accountLabel} after session loss`,
+                'warn'
+              );
+            }
+            break;
+          }
         }
       }
     }

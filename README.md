@@ -7,13 +7,13 @@ Desktop app that loads CorrLinks inmate accounts from SportsData, logs into Corr
 
 ## Download
 
-Get the latest installers from the [Releases](https://github.com/landogz/-Corrlinks-Automation/releases/latest) page (current: **v0.1.75**):
+Get the latest installers from the [Releases](https://github.com/landogz/-Corrlinks-Automation/releases/latest) page (current: **v0.1.76**):
 
 | Platform | File |
 | --- | --- |
-| macOS (Apple Silicon) | `Inside-Scores-0.1.75-arm64.dmg` / `-arm64-mac.zip` |
-| macOS (Intel) | `Inside-Scores-0.1.75.dmg` / `-mac.zip` |
-| Windows | `Inside-Scores-Setup-0.1.75.exe` or portable `Inside-Scores-0.1.75.exe` |
+| macOS (Apple Silicon) | `Inside-Scores-0.1.76-arm64.dmg` / `-arm64-mac.zip` |
+| macOS (Intel) | `Inside-Scores-0.1.76.dmg` / `-mac.zip` |
+| Windows | `Inside-Scores-Setup-0.1.76.exe` or portable `Inside-Scores-0.1.76.exe` |
 
 GitHub release assets use **hyphenated** names (for electron-updater). Local `release/` builds may still show spaces (`Inside Scores …`).
 
@@ -35,11 +35,11 @@ xattr -dr com.apple.quarantine "/Applications/Inside Scores.app"
 
 ## Install on Windows
 
-1. Run `Inside-Scores-Setup-0.1.75.exe`.
+1. Run `Inside-Scores-Setup-0.1.76.exe`.
 2. If SmartScreen appears, click **More info** then **Run anyway**.
 3. Open **Inside Scores** from the Start menu.
 
-Portable `Inside-Scores-0.1.75.exe` runs without installing — put `.env` next to the `.exe` if you use one.
+Portable `Inside-Scores-0.1.76.exe` runs without installing — put `.env` next to the `.exe` if you use one.
 
 ## Configuration
 
@@ -101,6 +101,10 @@ The app will:
 - set subject from America/New_York wall time (see below)
 - paste selected Inmate Exchange TXT parts and **Send** each part (packaged builds only)
 - confirm Send via success dialog, cleared/changed body, or **Sent Messages** (Eastern dates, lenient id match) so mail that already posted is not marked failed; holds ~2s on the success dialog before OK
+- if compose lands on CorrLinks login (session lost), reload compose once, then re-login that account and retry the recipient before failing; session-lost is always counted as **failed** (never ok from a prior recipient’s leftover `sent` flag)
+- verify CorrLinks **To** includes the intended inmate id before Send; mismatch fails that recipient
+- only count a recipient as ok after a fresh Send confirm (success dialog / body clear / Sent folder) for that attempt
+- keep a separate failed-recipient list; loop summary uses confirmed sends only
 - track failed recipients / probe failures with per-account **Retry**
 - persist send-run history for later review/resend (`send-history.json`)
 - archive one combined TXT per date when a Save file locally slot finishes (`exchange-history/`, e.g. `11222026.txt` with all parts joined) — never one copy per recipient/part; older split rows are collapsed on load

@@ -3,6 +3,11 @@ const { CORRLINKS } = require('./config');
 const { buildCorrlinksSubject } = require('./subject');
 const { applyContinuationPrefix } = require('./exchangeFiles');
 const {
+  freshSendStatusReset,
+  composeSendConfirmed,
+  sendResultLooksConfirmed,
+} = require('../shared/sendStatus');
+const {
   isParkedCorrBounds: isParkedCorrBoundsAt,
   windowFallbackCorrBounds: windowFallbackCorrBoundsAt,
   isFullPaneCorrBounds: isFullPaneCorrBoundsAt,
@@ -3362,8 +3367,10 @@ async function verifyToRecipientSelected(win, { recipientName, inmateId }) {
         return false;
       })();
 
+      // When inmate id is known, require it in To — name-only match can pick the wrong person.
+      const ok = needleId ? !!(idOk || checkedInRow) : !!(nameOk || idOk || checkedInRow);
       return {
-        ok: idOk || nameOk || checkedInRow,
+        ok,
         idOk,
         nameOk,
         checkedInRow,
@@ -3700,6 +3707,7 @@ async function selectComposeRecipient(win, { recipientName, inmateId } = {}) {
         selected: api?.selected || verified.chips?.[0] || inmateId || recipientName,
         method: api?.method || 'api',
         verified,
+        idOk: Boolean(verified.idOk || verified.checkedInRow),
         attempts: attempt,
       };
     }
@@ -3721,6 +3729,7 @@ async function selectComposeRecipient(win, { recipientName, inmateId } = {}) {
             selected: target.selected,
             method: `cdp-${point.kind}`,
             verified,
+            idOk: Boolean(verified.idOk || verified.checkedInRow),
             attempts: attempt,
           };
         }
@@ -3777,6 +3786,7 @@ async function selectComposeRecipient(win, { recipientName, inmateId } = {}) {
         selected: target?.selected || api?.selected || verified.chips?.[0] || inmateId,
         method: 'retry-commit',
         verified,
+        idOk: Boolean(verified.idOk || verified.checkedInRow),
         attempts: attempt,
       };
     }
@@ -3785,8 +3795,11 @@ async function selectComposeRecipient(win, { recipientName, inmateId } = {}) {
   const last = attempts[attempts.length - 1];
   return {
     ok: false,
-    reason: 'Matched recipient but To selection did not stick after retries',
+    reason: inmateId
+      ? `To did not confirm inmate id ${inmateId} after retries`
+      : 'Matched recipient but To selection did not stick after retries',
     detail: last,
+    idOk: false,
     attempts: attempts.length,
   };
 }
@@ -4679,22 +4692,31 @@ async function goToCompose(win, {
     url: CORRLINKS.composeUrl,
     subject: composedSubject,
   });
-  if (!skipNavigate) {
+  async function loadComposeUrl() {
     try {
       await win.loadURL(CORRLINKS.composeUrl);
     } catch (error) {
       const msg = String(error?.message || error);
-      if (!/ERR_ABORTED|-3/.test(msg)) {
-        throw error;
-      }
+      if (!/ERR_ABORTED|-3/.test(msg)) throw error;
     }
+  }
+
+  if (!skipNavigate) {
+    await loadComposeUrl();
     // First compose after login needs a short settle for Syncfusion To/body controls.
     await new Promise((r) => setTimeout(r, 200));
   } else {
     await new Promise((r) => setTimeout(r, 80));
   }
 
-  const landedUrl = win.webContents.getURL();
+  let landedUrl = win.webContents.getURL();
+  // CorrLinks can briefly bounce or delay auth cookies — one reload before failing.
+  if (isCorrlinksLoginUrl(landedUrl)) {
+    await new Promise((r) => setTimeout(r, 900));
+    await loadComposeUrl();
+    await new Promise((r) => setTimeout(r, 350));
+    landedUrl = win.webContents.getURL();
+  }
   if (isCorrlinksLoginUrl(landedUrl)) {
     return {
       url: landedUrl,
@@ -4836,7 +4858,7 @@ async function goToCompose(win, {
     // Confirm To is still selected, then a short pause so Syncfusion binds body before Send.
     await new Promise((r) => setTimeout(r, 80));
     if (recipientName || inmateId) {
-      const stillTo = await verifyToRecipientSelected(win, { recipientName, inmateId }).catch(() => null);
+      let stillTo = await verifyToRecipientSelected(win, { recipientName, inmateId }).catch(() => null);
       if (!stillTo?.ok) {
         setStatus({
           state: 'compose',
@@ -4845,13 +4867,42 @@ async function goToCompose(win, {
         });
         recipient = await selectComposeRecipient(win, { recipientName, inmateId });
         await new Promise((r) => setTimeout(r, 80));
-      } else {
-        setStatus({
-          state: 'sending',
-          message: `To confirmed (${stillTo.selected || recipientName}) — sending…`,
-          recipient: stillTo,
-        });
+        stillTo = await verifyToRecipientSelected(win, { recipientName, inmateId }).catch(() => null);
       }
+      if (inmateId && !(stillTo?.idOk || stillTo?.checkedInRow || recipient?.idOk)) {
+        return {
+          url: win.webContents.getURL(),
+          recipient: {
+            ok: false,
+            reason: `To inmate id mismatch · expected ${inmateId}`,
+            idOk: false,
+            verified: stillTo || null,
+          },
+          subject: composedSubject,
+          subjectResult,
+          bodyResult,
+          sendResult: { ok: false, reason: `To inmate id mismatch · expected ${inmateId}` },
+          pastedPart: currentPart
+            ? {
+                part: currentPart.part,
+                filename: currentPart.filename,
+                characters: currentPart.text?.length || 0,
+              }
+            : null,
+          pendingParts: pendingParts.map((p) => ({
+            part: p.part,
+            filename: p.filename,
+            url: p.url,
+            characters: p.characters || p.text?.length || 0,
+          })),
+          exchangeSkipped,
+        };
+      }
+      setStatus({
+        state: 'sending',
+        message: `To confirmed (${stillTo?.chips?.[0] || recipient?.selected || recipientName}) — sending…`,
+        recipient: { ...(recipient || {}), ...(stillTo || {}), idOk: true },
+      });
     }
     const expectedLen = Number(bodyResult.pastedTextLength || currentPart.text?.length || 0);
     setStatus({
@@ -5058,11 +5109,10 @@ async function composeAllParts(win, {
       break;
     }
 
-    // Any confirmed sendResult.ok counts (dialog / body / Sent / dry-run).
+    // Fresh Send confirm only (dialog / body clear / Sent / dry-run) — not a leaked flag.
     const sentOk = Boolean(
-      compose.sendResult?.ok &&
-        (compose.bodyResult?.ok ||
-          /success-dialog|body-|sent-folder|dev-skip/i.test(String(compose.sendResult?.via || '')))
+      sendResultLooksConfirmed(compose.sendResult) &&
+        (compose.bodyResult?.ok || compose.sendResult?.via)
     );
     if (sentOk) {
       sentParts.push({
@@ -6245,14 +6295,17 @@ async function composeForInmate(
   const recipientName = inmate?.name || null;
   const inmateId = inmate?.inmate_id || null;
 
-  setStatus({
-    state: 'compose',
-    message: `Composing for ${recipientName || inmateId || inmate.id}…`,
-    recipientName,
-    inmateId,
-    exchangePartCount: exchangeParts.length,
-    send: Boolean(send),
-  });
+  // Clear prior recipient send flags so a leaked sent:true cannot look successful.
+  setStatus(
+    freshSendStatusReset({
+      state: 'compose',
+      message: `Composing for ${recipientName || inmateId || inmate.id}…`,
+      recipientName,
+      inmateId,
+      exchangePartCount: exchangeParts.length,
+      send: Boolean(send),
+    })
+  );
 
   try {
     const compose = await composeAllParts(win, {
@@ -6264,29 +6317,41 @@ async function composeForInmate(
       send: Boolean(send),
     });
     if (compose.sessionLost) {
-      return setStatus({
-        state: 'error',
-        message: compose.recipient?.reason || 'Session lost — not logged in',
-        url: compose.url || null,
-        recipient: compose.recipient || null,
-        loggedIn: false,
-      });
+      return setStatus(
+        freshSendStatusReset({
+          state: 'error',
+          message: compose.recipient?.reason || 'Session lost — not logged in',
+          url: compose.url || null,
+          recipient: compose.recipient || null,
+          loggedIn: false,
+          sessionLost: true,
+          recipientIdMatched: false,
+        })
+      );
     }
     const { toMsg, subMsg, bodyMsg, pendingMsg } = summarizeCompose(compose);
     const sentAny = Number(compose.sendSummary?.sent) > 0;
     const sendFailed = Boolean(compose.sendSummary?.failed);
     const subjectFailed = compose.subjectResult && compose.subjectResult.ok === false;
-    // Same rule as applyComposeToStatus: any confirmed send counts as ok for the loop.
+    const recipientIdMatched = inmateId
+      ? Boolean(
+          compose.recipient?.idOk ||
+            compose.recipient?.verified?.idOk ||
+            compose.recipient?.verified?.checkedInRow
+        )
+      : true;
     const hardFail =
-      !sentAny && (sendFailed || subjectFailed || compose.recipient?.ok === false);
-    const composeOk =
-      sentAny ||
-      Boolean(compose.recipient?.ok) ||
-      Boolean(compose.subjectResult?.ok) ||
-      Boolean(compose.bodyResult?.ok);
-    return setStatus({
-      state: hardFail ? 'error' : composeOk ? 'success' : 'error',
-      message: `${toMsg} · ${subMsg} · ${bodyMsg}${pendingMsg}`,
+      !sentAny &&
+      (sendFailed ||
+        subjectFailed ||
+        compose.recipient?.ok === false ||
+        (Boolean(send) && inmateId && !recipientIdMatched));
+    const draft = {
+      state: hardFail ? 'error' : sentAny || compose.recipient?.ok ? 'success' : 'error',
+      message:
+        inmateId && !recipientIdMatched && Boolean(send)
+          ? `To inmate id mismatch · expected ${inmateId}`
+          : `${toMsg} · ${subMsg} · ${bodyMsg}${pendingMsg}`,
       url: compose.url || CORRLINKS.composeUrl,
       recipient: compose.recipient || null,
       subject: compose.subject || null,
@@ -6295,20 +6360,34 @@ async function composeForInmate(
       sendResult: compose.sendResult || null,
       sentParts: compose.sentParts || [],
       failedParts: compose.failedParts || [],
-      sendSummary: compose.sendSummary || null,
+      sendSummary: compose.sendSummary || {
+        total: exchangeParts.length,
+        sent: 0,
+        failed: 0,
+      },
       pastedPart: compose.pastedPart || null,
       pendingParts: compose.pendingParts || [],
       exchangeSkipped: compose.exchangeSkipped || [],
       loggedIn: true,
-      sent: sentAny,
-    });
+      sessionLost: false,
+      recipientIdMatched,
+      // Only true when this compose confirmed a Send — never leftover merge.
+      sent: sentAny && recipientIdMatched,
+    };
+    if (Boolean(send) && !composeSendConfirmed(draft)) {
+      draft.state = 'error';
+      draft.sent = false;
+    }
+    return setStatus(draft);
   } catch (error) {
-    return setStatus({
-      state: 'error',
-      message: `Compose failed: ${error.message || String(error)}`,
-      recipientName,
-      inmateId,
-    });
+    return setStatus(
+      freshSendStatusReset({
+        state: 'error',
+        message: `Compose failed: ${error.message || String(error)}`,
+        recipientName,
+        inmateId,
+      })
+    );
   }
 }
 

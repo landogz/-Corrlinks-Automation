@@ -755,12 +755,10 @@ function registerIpc() {
         exchangeFiles: template.exchangeFiles,
         send,
       });
+      const { composeSendConfirmed, statusLooksGood } = require('../shared/sendStatus');
       const ok = send
-        ? Boolean(status.sent) ||
-          (Boolean(status.sendSummary?.sent) && !status.sendSummary?.failed)
-        : status.state === 'success' ||
-          Boolean(status.recipient?.ok) ||
-          Boolean(status.bodyResult?.ok);
+        ? composeSendConfirmed(status)
+        : statusLooksGood(status, { requireSend: false });
       return { ok, status };
     } catch (error) {
       return {

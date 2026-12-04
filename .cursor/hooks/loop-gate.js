@@ -32,8 +32,10 @@ const CHECK_FILES = [
   'scripts/smoke-send-history.js',
   'scripts/smoke-exchange-history-archive.js',
   'scripts/smoke-sent-verify.js',
+  'scripts/smoke-send-status.js',
   'main/corrlinksSentVerify/index.js',
   'shared/appearance.js',
+  'shared/sendStatus.js',
   'main/uiPreferences.js',
   'main/loopSchedule.js',
   'main/sendHistory.js',
@@ -148,6 +150,15 @@ function smokeSentVerify() {
   return [`smoke:sent-verify failed: ${err || `exit ${r.status}`}`];
 }
 
+function smokeSendStatus() {
+  const r = run('npm', ['run', 'smoke:send-status', '--silent'], {
+    timeout: 15_000,
+  });
+  if (r.status === 0) return [];
+  const err = String(r.stderr || r.stdout || '').trim().slice(0, 1200);
+  return [`smoke:send-status failed: ${err || `exit ${r.status}`}`];
+}
+
 function emit(followupMessage) {
   const out = followupMessage ? { followup_message: followupMessage } : {};
   process.stdout.write(`${JSON.stringify(out)}\n`);
@@ -169,6 +180,7 @@ function main() {
       ...smokeSendHistory(),
       ...smokeExchangeHistoryArchive(),
       ...smokeSentVerify(),
+      ...smokeSendStatus(),
     ];
     if (failures.length) {
       console.error('LOOP GATE RED');
@@ -176,7 +188,7 @@ function main() {
       process.exit(1);
     }
     console.log(
-      'LOOP GATE GREEN (syntax + smoke:subject + smoke:login-helpers + smoke:corr-bounds + smoke:appearance + smoke:loop-schedule + smoke:send-history + smoke:exchange-history-archive + smoke:sent-verify)'
+      'LOOP GATE GREEN (syntax + smoke:subject + smoke:login-helpers + smoke:corr-bounds + smoke:appearance + smoke:loop-schedule + smoke:send-history + smoke:exchange-history-archive + smoke:sent-verify + smoke:send-status)'
     );
     process.exit(0);
   }
@@ -197,6 +209,7 @@ function main() {
     ...smokeSendHistory(),
     ...smokeExchangeHistoryArchive(),
     ...smokeSentVerify(),
+    ...smokeSendStatus(),
   ];
   if (!failures.length) {
     emit();
