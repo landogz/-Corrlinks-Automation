@@ -5,6 +5,7 @@
 const {
   normalizeSendTime,
   normalizeSendKind,
+  normalizeSendDays,
   normalizeSendTimes,
   normalizeLoopSchedule,
   shouldFireLoopSchedule,
@@ -36,10 +37,14 @@ assert(parseSendTime12h('12:05 AM') === '00:05', 'parse 12h midnight');
 assert(normalizeSendKind('Weekly NFL') === 'weekly_nfl', 'kind weekly nfl');
 assert(normalizeSendKind('cfb') === 'weekly_cfb', 'kind cfb');
 assert(normalizeSendKind('nope') === 'daily', 'kind fallback');
+assert(normalizeSendKind('BOBO NFL') === 'bobos_nfl', 'kind bobos');
+assert(normalizeSendDays(['Fri', 'mon']).join(',') === 'mon,fri', 'days sort');
 
 const tpl = sendKindToTemplate('weekly_cfb');
 assert(tpl.templateMode === 'weekly' && tpl.weeklyLeague === 'CFB', 'template from kind');
 assert(templateToSendKind('weekly', 'NFL') === 'weekly_nfl', 'kind from template');
+assert(sendKindToTemplate('bobos_nfl').templateMode === 'bobos', 'bobos template');
+assert(templateToSendKind('bobos') === 'bobos_nfl', 'kind from bobos template');
 
 assert(
   normalizeSendTimes(['09:00', '05:30', '09:00']).join(',') === '05:30,09:00',
@@ -48,13 +53,16 @@ assert(
 
 const fresh = normalizeLoopSchedule({ ...DEFAULTS, enabled: true });
 assert(
-  fresh.sendTimes.join(',') === '02:05,08:05,09:30,10:05,11:30,12:05',
+  fresh.sendTimes.join(',') === '02:05,08:05,09:00,09:30,10:05,11:30,12:05',
   'default sendTimes list'
 );
 assert(fresh.sendKindByTime['02:05'] === 'daily', 'default 2:05 daily');
 assert(fresh.saveLocalByTime['02:05'] === true, 'default 2:05 save local on');
 assert(fresh.saveLocalByTime['08:05'] === false, 'default 8:05 save local off');
 assert(fresh.sendKindByTime['08:05'] === 'daily', 'default 8:05 daily');
+assert(fresh.sendKindByTime['09:00'] === 'bobos_nfl', 'default 9:00 bobos');
+assert(fresh.sendDaysByTime['09:00'].join(',') === 'mon,fri', 'default 9:00 mon/fri');
+assert(fresh.sendDaysByTime['08:05'].length === 7, 'default daily every day');
 assert(fresh.sendKindByTime['09:30'] === 'weekly_cfb', 'default 9:30 weekly cfb');
 assert(fresh.sendKindByTime['10:05'] === 'daily', 'default 10:05 daily');
 assert(fresh.sendKindByTime['11:30'] === 'weekly_cfb', 'default 11:30 weekly cfb');
@@ -141,6 +149,33 @@ const bothDone = shouldFireLoopSchedule(
   { date: '2026-11-19', minutes: 18 * 60 }
 );
 assert(bothDone.fire === false, 'all times fired today');
+
+const bobo = normalizeLoopSchedule({
+  enabled: true,
+  sendTimes: ['09:00'],
+  sendKindByTime: { '09:00': 'bobos_nfl' },
+  sendDaysByTime: { '09:00': ['mon', 'fri'] },
+});
+assert(
+  shouldFireLoopSchedule(bobo, { date: '2026-12-25', minutes: 9 * 60 }).fire === true,
+  'bobo fires friday 9:00'
+);
+assert(
+  shouldFireLoopSchedule(bobo, { date: '2026-12-28', minutes: 9 * 60 }).fire === true,
+  'bobo fires monday 9:00'
+);
+assert(
+  shouldFireLoopSchedule(bobo, { date: '2026-12-24', minutes: 9 * 60 }).fire === false,
+  'bobo skips thursday'
+);
+assert(
+  shouldFireLoopSchedule(bobo, { date: '2026-12-22', minutes: 9 * 60 }).fire === false,
+  'bobo skips tuesday'
+);
+assert(
+  nextDueLabel(bobo, { date: '2026-12-22', minutes: 10 * 60 }).includes('2026-12-25'),
+  'bobo next due friday after tuesday'
+);
 
 assert(
   nextDueLabel(multi, { date: '2026-11-19', minutes: 5 * 60 }).includes('5:30 AM'),

@@ -2,18 +2,23 @@ const fs = require('fs');
 const path = require('path');
 const { getAppTimezone } = require('./appTimezone');
 const { zonedParts } = require('./subject');
+const { weekdayFromNyDate, shiftNyDate } = require('./bobos/dates');
 
-const SEND_KINDS = Object.freeze(['daily', 'weekly_nfl', 'weekly_cfb']);
+const SEND_KINDS = Object.freeze(['daily', 'weekly_nfl', 'weekly_cfb', 'bobos_nfl']);
+const WEEKDAYS = Object.freeze(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']);
+const ALL_WEEKDAYS = Object.freeze([...WEEKDAYS]);
+const BOBO_SEND_DAYS = Object.freeze(['mon', 'fri']);
 const MAX_SEND_TIMES = 12;
 
 const DEFAULTS = Object.freeze({
   enabled: false,
   sendTime: '02:05',
-  sendTimes: Object.freeze(['02:05', '08:05', '09:30', '10:05', '11:30', '12:05']),
+  sendTimes: Object.freeze(['02:05', '08:05', '09:00', '09:30', '10:05', '11:30', '12:05']),
   sendKind: 'daily',
   sendKindByTime: Object.freeze({
     '02:05': 'daily',
     '08:05': 'daily',
+    '09:00': 'bobos_nfl',
     '09:30': 'weekly_cfb',
     '10:05': 'daily',
     '11:30': 'weekly_cfb',
@@ -22,13 +27,24 @@ const DEFAULTS = Object.freeze({
   saveLocalByTime: Object.freeze({
     '02:05': true,
     '08:05': false,
+    '09:00': false,
     '09:30': false,
     '10:05': false,
     '11:30': false,
     '12:05': false,
   }),
+  sendDaysByTime: Object.freeze({
+    '02:05': ALL_WEEKDAYS,
+    '08:05': ALL_WEEKDAYS,
+    '09:00': BOBO_SEND_DAYS,
+    '09:30': ALL_WEEKDAYS,
+    '10:05': ALL_WEEKDAYS,
+    '11:30': ALL_WEEKDAYS,
+    '12:05': ALL_WEEKDAYS,
+  }),
   lastFiredNyDate: null,
   lastFiredByTime: Object.freeze({}),
+  bobosDefaultApplied: true,
 });
 
 function getSchedulePath() {
@@ -60,6 +76,7 @@ function normalizeSendKind(value) {
   if (SEND_KINDS.includes(key)) return key;
   if (key === 'weekly' || key === 'nfl' || key === 'weekly-nfl') return 'weekly_nfl';
   if (key === 'cfb' || key === 'weekly-cfb' || key === 'ncaafb') return 'weekly_cfb';
+  if (key === 'bobo' || key === 'bobos' || key === 'bobo_nfl' || key === 'bobos-nfl') return 'bobos_nfl';
   return DEFAULTS.sendKind;
 }
 
@@ -67,6 +84,35 @@ function normalizeNyDate(value) {
   const raw = String(value || '').trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
   return null;
+}
+
+function defaultDaysForKind(kind) {
+  return normalizeSendKind(kind) === 'bobos_nfl' ? [...BOBO_SEND_DAYS] : [...ALL_WEEKDAYS];
+}
+
+function normalizeSendDays(raw, fallback = ALL_WEEKDAYS) {
+  const list = [];
+  const src = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(/[,\s]+/)
+      : [];
+  for (const item of src) {
+    const key = String(item || '')
+      .trim()
+      .toLowerCase()
+      .slice(0, 3);
+    if (WEEKDAYS.includes(key) && !list.includes(key)) list.push(key);
+  }
+  if (!list.length) return [...fallback];
+  list.sort((a, b) => WEEKDAYS.indexOf(a) - WEEKDAYS.indexOf(b));
+  return list;
+}
+
+function formatSendDaysLabel(days) {
+  const list = normalizeSendDays(days);
+  if (list.length === 7) return 'Every day';
+  return list.map((d) => d.charAt(0).toUpperCase() + d.slice(1)).join(', ');
 }
 
 function normalizeSendTimes(raw, fallbackTime = DEFAULTS.sendTime) {
@@ -114,11 +160,36 @@ function normalizeSaveLocalByTime(raw, sendTimes = []) {
   return out;
 }
 
+function normalizeSendDaysByTime(raw, sendTimes = [], sendKindByTime = {}) {
+  const out = {};
+  const src = raw && typeof raw === 'object' ? raw : {};
+  for (const time of sendTimes) {
+    const fallback = defaultDaysForKind(sendKindByTime[time]);
+    out[time] = Object.prototype.hasOwnProperty.call(src, time)
+      ? normalizeSendDays(src[time], fallback)
+      : fallback;
+  }
+  return out;
+}
+
 function saveLocalForTime(schedule, sendTime) {
   const cfg = normalizeLoopSchedule(schedule);
   const time = normalizeSendTime(sendTime, null);
   if (!time) return false;
   return Boolean(cfg.saveLocalByTime?.[time]);
+}
+
+function sendDaysForTime(schedule, sendTime) {
+  const cfg = normalizeLoopSchedule(schedule);
+  const time = normalizeSendTime(sendTime, null);
+  if (!time) return [...ALL_WEEKDAYS];
+  return cfg.sendDaysByTime?.[time] || defaultDaysForKind(sendKindForTime(cfg, time));
+}
+
+function slotRunsOnDate(schedule, sendTime, isoDate) {
+  const weekday = weekdayFromNyDate(isoDate);
+  if (!weekday) return true;
+  return sendDaysForTime(schedule, sendTime).includes(weekday);
 }
 
 function normalizeLastFiredByTime(raw, sendTimes = [], legacyDate = null) {
@@ -169,6 +240,18 @@ function normalizeLoopSchedule(raw = {}) {
     if (Object.keys(migrated).length) saveLocalSource = migrated;
   }
   const saveLocalByTime = normalizeSaveLocalByTime(saveLocalSource, sendTimes);
+  let daysSource = src.sendDaysByTime;
+  if ((!daysSource || typeof daysSource !== 'object') && Array.isArray(src.sendTimes)) {
+    const migrated = {};
+    for (const item of src.sendTimes) {
+      if (item && typeof item === 'object' && (item.time || item.sendTime)) {
+        const t = normalizeSendTime(item.time || item.sendTime, null);
+        if (t && (item.sendDays || item.days)) migrated[t] = item.sendDays || item.days;
+      }
+    }
+    if (Object.keys(migrated).length) daysSource = migrated;
+  }
+  const sendDaysByTime = normalizeSendDaysByTime(daysSource, sendTimes, sendKindByTime);
   const lastFiredByTime = normalizeLastFiredByTime(
     src.lastFiredByTime,
     sendTimes,
@@ -181,8 +264,10 @@ function normalizeLoopSchedule(raw = {}) {
     sendKind: sendKindByTime[sendTimes[0]] || sendKind,
     sendKindByTime,
     saveLocalByTime,
+    sendDaysByTime,
     lastFiredNyDate: normalizeNyDate(src.lastFiredNyDate),
     lastFiredByTime,
+    bobosDefaultApplied: Boolean(src.bobosDefaultApplied),
   };
 }
 
@@ -197,14 +282,17 @@ function sendKindToTemplate(sendKind) {
   const kind = normalizeSendKind(sendKind);
   if (kind === 'weekly_nfl') return { templateMode: 'weekly', weeklyLeague: 'NFL' };
   if (kind === 'weekly_cfb') return { templateMode: 'weekly', weeklyLeague: 'CFB' };
+  if (kind === 'bobos_nfl') return { templateMode: 'bobos', weeklyLeague: 'NFL' };
   return { templateMode: 'daily', weeklyLeague: 'NFL' };
 }
 
 function templateToSendKind(templateMode, weeklyLeague) {
-  if (String(templateMode || '').toLowerCase() === 'weekly') {
+  const mode = String(templateMode || '').toLowerCase();
+  if (mode === 'weekly') {
     const league = String(weeklyLeague || '').toUpperCase();
     return league === 'CFB' ? 'weekly_cfb' : 'weekly_nfl';
   }
+  if (mode === 'bobos') return 'bobos_nfl';
   return 'daily';
 }
 
@@ -212,6 +300,7 @@ function sendKindLabel(sendKind) {
   const kind = normalizeSendKind(sendKind);
   if (kind === 'weekly_nfl') return 'Weekly NFL';
   if (kind === 'weekly_cfb') return 'Weekly CFB';
+  if (kind === 'bobos_nfl') return 'BOBO NFL';
   return 'Daily';
 }
 
@@ -258,6 +347,7 @@ function nyClock(now = new Date(), timeZone = getAppTimezone()) {
   const minute = Number(parts.minute) || 0;
   return {
     date,
+    weekday: weekdayFromNyDate(date),
     hour,
     minute,
     minutes: hour * 60 + minute,
@@ -267,6 +357,11 @@ function nyClock(now = new Date(), timeZone = getAppTimezone()) {
 
 /** Catch-up window after the scheduled minute (ticker is ~15s). Past that = wait until tomorrow. */
 const FIRE_GRACE_MINUTES = 2;
+
+function clockWeekday(clock) {
+  if (clock?.weekday) return String(clock.weekday).toLowerCase().slice(0, 3);
+  return weekdayFromNyDate(clock?.date);
+}
 
 /**
  * Pure gate: should auto-send fire for this NY clock snapshot?
@@ -279,8 +374,11 @@ function shouldFireLoopSchedule(schedule, clock) {
   if (!clock || !clock.date) return { fire: false, reason: 'no-clock' };
   const nowMinutes = Number(clock.minutes);
   if (!Number.isFinite(nowMinutes)) return { fire: false, reason: 'bad-clock' };
+  const weekday = clockWeekday(clock);
 
   for (const time of cfg.sendTimes) {
+    const days = cfg.sendDaysByTime?.[time] || ALL_WEEKDAYS;
+    if (weekday && !days.includes(weekday)) continue;
     const firedDate = cfg.lastFiredByTime?.[time] || null;
     if (firedDate && firedDate === clock.date) continue;
     const target = parseSendTimeMinutes(time);
@@ -301,7 +399,10 @@ function nextDueLabel(schedule, clock) {
   const cfg = normalizeLoopSchedule(schedule);
   if (!cfg.enabled || !clock?.date) return '—';
   const nowMinutes = Number(clock.minutes);
+  const weekday = clockWeekday(clock);
   for (const time of cfg.sendTimes) {
+    const days = cfg.sendDaysByTime?.[time] || ALL_WEEKDAYS;
+    if (weekday && !days.includes(weekday)) continue;
     const firedDate = cfg.lastFiredByTime?.[time] || null;
     if (firedDate === clock.date) continue;
     const target = parseSendTimeMinutes(time);
@@ -314,19 +415,69 @@ function nextDueLabel(schedule, clock) {
     }
     // Past grace — ignore until tomorrow; look for a later slot today.
   }
+  for (let ahead = 1; ahead <= 7; ahead += 1) {
+    const date = shiftNyDate(clock.date, ahead);
+    const wd = weekdayFromNyDate(date);
+    for (const time of cfg.sendTimes) {
+      const days = cfg.sendDaysByTime?.[time] || ALL_WEEKDAYS;
+      if (wd && !days.includes(wd)) continue;
+      const kind = sendKindLabel(sendKindForTime(cfg, time));
+      const when = ahead === 1 ? 'Tomorrow' : date;
+      return `${when} ${formatSendTime12h(time)} NY · ${kind}`;
+    }
+  }
   const first = cfg.sendTimes[0] || cfg.sendTime;
   return `Tomorrow ${formatSendTime12h(first)} NY · ${sendKindLabel(sendKindForTime(cfg, first))}`;
+}
+
+function persistSchedule(next) {
+  const filePath = getSchedulePath();
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+  } catch (_) {}
+  return next;
+}
+
+function seedBobosDefaultSlot(cfg) {
+  if (cfg.sendTimes.includes('09:00') || cfg.sendTimes.length >= MAX_SEND_TIMES) {
+    return normalizeLoopSchedule({ ...cfg, bobosDefaultApplied: true });
+  }
+  if (Object.values(cfg.sendKindByTime || {}).includes('bobos_nfl')) {
+    return normalizeLoopSchedule({ ...cfg, bobosDefaultApplied: true });
+  }
+  return normalizeLoopSchedule({
+    ...cfg,
+    sendTimes: [...cfg.sendTimes, '09:00'],
+    sendKindByTime: { ...cfg.sendKindByTime, '09:00': 'bobos_nfl' },
+    saveLocalByTime: { ...cfg.saveLocalByTime, '09:00': false },
+    sendDaysByTime: { ...cfg.sendDaysByTime, '09:00': [...BOBO_SEND_DAYS] },
+    bobosDefaultApplied: true,
+  });
 }
 
 function loadLoopSchedule() {
   try {
     const filePath = getSchedulePath();
-    if (!fs.existsSync(filePath)) return normalizeLoopSchedule({ ...DEFAULTS });
+    if (!fs.existsSync(filePath)) {
+      return normalizeLoopSchedule({ ...DEFAULTS });
+    }
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return normalizeLoopSchedule(raw);
+    let cfg = normalizeLoopSchedule(raw);
+    if (!raw.bobosDefaultApplied) {
+      cfg = seedBobosDefaultSlot(cfg);
+      persistSchedule(cfg);
+    }
+    return cfg;
   } catch (_) {
     return normalizeLoopSchedule({ ...DEFAULTS });
   }
+}
+
+function daysFromPartial(partialDays, kind, existingDays) {
+  if (partialDays != null) return normalizeSendDays(partialDays, defaultDaysForKind(kind));
+  if (existingDays) return normalizeSendDays(existingDays, defaultDaysForKind(kind));
+  return defaultDaysForKind(kind);
 }
 
 function saveLoopSchedule(partial = {}) {
@@ -340,10 +491,13 @@ function saveLoopSchedule(partial = {}) {
       partial.sendKindByTime !== undefined ? partial.sendKindByTime : current.sendKindByTime,
     saveLocalByTime:
       partial.saveLocalByTime !== undefined ? partial.saveLocalByTime : current.saveLocalByTime,
+    sendDaysByTime:
+      partial.sendDaysByTime !== undefined ? partial.sendDaysByTime : current.sendDaysByTime,
     lastFiredNyDate:
       partial.lastFiredNyDate !== undefined ? partial.lastFiredNyDate : current.lastFiredNyDate,
     lastFiredByTime:
       partial.lastFiredByTime !== undefined ? partial.lastFiredByTime : current.lastFiredByTime,
+    bobosDefaultApplied: true,
   };
 
   if (partial.addTime) {
@@ -365,6 +519,10 @@ function saveLoopSchedule(partial = {}) {
         ...(merged.saveLocalByTime || {}),
         [time]: saveLocal,
       };
+      merged.sendDaysByTime = {
+        ...(merged.sendDaysByTime || {}),
+        [time]: daysFromPartial(partial.addSendDays || partial.sendDays, kind),
+      };
       merged.sendKind = kind;
     }
   }
@@ -384,6 +542,11 @@ function saveLoopSchedule(partial = {}) {
       delete nextSave[remove];
       merged.saveLocalByTime = nextSave;
     }
+    if (remove && merged.sendDaysByTime) {
+      const nextDays = { ...merged.sendDaysByTime };
+      delete nextDays[remove];
+      merged.sendDaysByTime = nextDays;
+    }
   }
   if (partial.setTimeKind && typeof partial.setTimeKind === 'object') {
     const time = normalizeSendTime(partial.setTimeKind.time || partial.setTimeKind.sendTime, null);
@@ -393,6 +556,15 @@ function saveLoopSchedule(partial = {}) {
         ...(merged.sendKindByTime || {}),
         [time]: kind,
       };
+      if (partial.setTimeKind.sendDays || partial.setTimeKind.days) {
+        merged.sendDaysByTime = {
+          ...(merged.sendDaysByTime || {}),
+          [time]: daysFromPartial(
+            partial.setTimeKind.sendDays || partial.setTimeKind.days,
+            kind
+          ),
+        };
+      }
       if ((merged.sendTimes || [])[0] === time) merged.sendKind = kind;
     }
   }
@@ -415,16 +587,28 @@ function saveLoopSchedule(partial = {}) {
       merged.sendTimes = normalizeSendTimes(times, to);
       const nextKinds = { ...(merged.sendKindByTime || {}) };
       const nextSave = { ...(merged.saveLocalByTime || {}) };
+      const nextDays = { ...(merged.sendDaysByTime || {}) };
       const nextFired = { ...(merged.lastFiredByTime || {}) };
       let saveLocal =
         saveLocalExplicit != null
           ? Boolean(saveLocalExplicit)
           : Boolean(from && nextSave[from]);
+      let days = daysFromPartial(
+        partial.updateSlot.sendDays || partial.updateSlot.days,
+        kind,
+        from && nextDays[from]
+      );
       if (from !== to) {
         delete nextKinds[from];
         if (Object.prototype.hasOwnProperty.call(nextSave, from)) {
           if (saveLocalExplicit == null) saveLocal = Boolean(nextSave[from]);
           delete nextSave[from];
+        }
+        if (Object.prototype.hasOwnProperty.call(nextDays, from)) {
+          if (partial.updateSlot.sendDays == null && partial.updateSlot.days == null) {
+            days = normalizeSendDays(nextDays[from], defaultDaysForKind(kind));
+          }
+          delete nextDays[from];
         }
         if (nextFired[from]) {
           nextFired[to] = nextFired[from];
@@ -433,8 +617,10 @@ function saveLoopSchedule(partial = {}) {
       }
       nextKinds[to] = kind;
       nextSave[to] = saveLocal;
+      nextDays[to] = days;
       merged.sendKindByTime = nextKinds;
       merged.saveLocalByTime = nextSave;
+      merged.sendDaysByTime = nextDays;
       merged.lastFiredByTime = nextFired;
       merged.sendKind = kind;
     }
@@ -450,33 +636,35 @@ function saveLoopSchedule(partial = {}) {
       merged.lastFiredNyDate = date;
     }
   }
-  const next = normalizeLoopSchedule(merged);
-  const filePath = getSchedulePath();
-  try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
-  } catch (_) {}
-  return next;
+  return persistSchedule(normalizeLoopSchedule(merged));
 }
 
 module.exports = {
   SEND_KINDS,
+  WEEKDAYS,
+  ALL_WEEKDAYS,
+  BOBO_SEND_DAYS,
   MAX_SEND_TIMES,
   FIRE_GRACE_MINUTES,
   DEFAULTS,
   getSchedulePath,
   normalizeSendTime,
   normalizeSendKind,
+  normalizeSendDays,
   normalizeSendTimes,
   normalizeSendKindByTime,
   normalizeSaveLocalByTime,
+  normalizeSendDaysByTime,
   normalizeNyDate,
   normalizeLoopSchedule,
   sendKindForTime,
   saveLocalForTime,
+  sendDaysForTime,
+  slotRunsOnDate,
   sendKindToTemplate,
   templateToSendKind,
   sendKindLabel,
+  formatSendDaysLabel,
   formatSendTime12h,
   parseSendTime12h,
   parseSendTimeMinutes,

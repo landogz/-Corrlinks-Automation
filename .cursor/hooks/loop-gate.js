@@ -40,6 +40,11 @@ const CHECK_FILES = [
   'main/loopSchedule.js',
   'main/sendHistory.js',
   'main/exchangeHistoryArchive.js',
+  'main/bobos/dates.js',
+  'main/bobos/client.js',
+  'main/corrlinksLogin.js',
+  'main/preload.js',
+  'scripts/smoke-bobos.js',
 ];
 
 function readStdin() {
@@ -123,6 +128,15 @@ function smokeLoopSchedule() {
   return [`smoke:loop-schedule failed: ${err || `exit ${r.status}`}`];
 }
 
+function smokeBobos() {
+  const r = run('npm', ['run', 'smoke:bobos', '--silent'], {
+    timeout: 15_000,
+  });
+  if (r.status === 0) return [];
+  const err = String(r.stderr || r.stdout || '').trim().slice(0, 1200);
+  return [`smoke:bobos failed: ${err || `exit ${r.status}`}`];
+}
+
 function smokeSendHistory() {
   const r = run('npm', ['run', 'smoke:send-history', '--silent'], {
     timeout: 15_000,
@@ -177,6 +191,7 @@ function main() {
       ...smokeCorrBounds(),
       ...smokeAppearance(),
       ...smokeLoopSchedule(),
+      ...smokeBobos(),
       ...smokeSendHistory(),
       ...smokeExchangeHistoryArchive(),
       ...smokeSentVerify(),
@@ -188,7 +203,7 @@ function main() {
       process.exit(1);
     }
     console.log(
-      'LOOP GATE GREEN (syntax + smoke:subject + smoke:login-helpers + smoke:corr-bounds + smoke:appearance + smoke:loop-schedule + smoke:send-history + smoke:exchange-history-archive + smoke:sent-verify + smoke:send-status)'
+      'LOOP GATE GREEN (syntax + smoke:subject + smoke:login-helpers + smoke:corr-bounds + smoke:appearance + smoke:loop-schedule + smoke:bobos + smoke:send-history + smoke:exchange-history-archive + smoke:sent-verify + smoke:send-status)'
     );
     process.exit(0);
   }
@@ -206,6 +221,7 @@ function main() {
     ...smokeCorrBounds(),
     ...smokeAppearance(),
     ...smokeLoopSchedule(),
+    ...smokeBobos(),
     ...smokeSendHistory(),
     ...smokeExchangeHistoryArchive(),
     ...smokeSentVerify(),

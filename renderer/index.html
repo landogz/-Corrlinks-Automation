@@ -322,6 +322,9 @@
                         <button type="button" class="template-chip" data-template-mode="weekly" id="btnTemplateWeekly">
                           Weekly update
                         </button>
+                        <button type="button" class="template-chip" data-template-mode="bobos" id="btnTemplateBobos">
+                          BOBO NFL
+                        </button>
                       </div>
                       <div class="template-league" id="templateLeagueRow" hidden role="group" aria-label="Weekly league">
                         <button type="button" class="template-chip is-active" data-weekly-league="NFL" id="btnLeagueNfl">
@@ -750,7 +753,7 @@
                     <div>
                       <h3 id="settingsComposerTitle">Add or edit time</h3>
                       <p class="settings-surface-sub" id="settingsComposerHint">
-                        New slot · runs daily while Auto-send is on
+                        New slot · pick days, or use every day for Daily / Weekly
                       </p>
                     </div>
                   </div>
@@ -826,6 +829,30 @@
                         <button type="button" class="settings-kind-seg" data-kind-seg="weekly_cfb">
                           Weekly CFB
                         </button>
+                        <button type="button" class="settings-kind-seg" data-kind-seg="bobos_nfl">
+                          BOBO NFL
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="settings-field-block settings-field-days">
+                      <span class="settings-field-label" id="settingsSendDaysLabel">Days (NY)</span>
+                      <p class="settings-surface-sub" id="settingsSendDaysHelp">
+                        BOBO NFL sends Monday and Friday at 9:00 AM. Friday uses Thursday’s file; Monday uses Sunday’s file.
+                      </p>
+                      <div
+                        class="settings-day-chips"
+                        role="group"
+                        aria-labelledby="settingsSendDaysLabel"
+                        aria-describedby="settingsSendDaysHelp"
+                      >
+                        <button type="button" class="settings-day-chip is-on" data-day-chip="sun" aria-pressed="true">Sun</button>
+                        <button type="button" class="settings-day-chip is-on" data-day-chip="mon" aria-pressed="true">Mon</button>
+                        <button type="button" class="settings-day-chip is-on" data-day-chip="tue" aria-pressed="true">Tue</button>
+                        <button type="button" class="settings-day-chip is-on" data-day-chip="wed" aria-pressed="true">Wed</button>
+                        <button type="button" class="settings-day-chip is-on" data-day-chip="thu" aria-pressed="true">Thu</button>
+                        <button type="button" class="settings-day-chip is-on" data-day-chip="fri" aria-pressed="true">Fri</button>
+                        <button type="button" class="settings-day-chip is-on" data-day-chip="sat" aria-pressed="true">Sat</button>
                       </div>
                     </div>
 
@@ -892,6 +919,7 @@
                           <th scope="col">#</th>
                           <th scope="col">Time (NY)</th>
                           <th scope="col">Send kind</th>
+                          <th scope="col">Days</th>
                           <th scope="col">Local</th>
                           <th scope="col">Today</th>
                           <th scope="col">Actions</th>

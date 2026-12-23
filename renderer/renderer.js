@@ -514,7 +514,7 @@ const CHAR_WARN = 11000;
 let accounts = [];
 /** @type {string[]} */
 let selectedFileKeys = [];
-/** @type {'daily' | 'weekly'} */
+/** @type {'daily' | 'weekly' | 'bobos'} */
 let templateMode = 'daily';
 /** @type {'NFL' | 'CFB'} */
 let weeklyLeague = 'NFL';
@@ -528,6 +528,18 @@ let weeklyCache = {
   message: '',
 };
 let weeklyLoading = false;
+let bobosCache = {
+  updates: [],
+  date: null,
+  message: '',
+};
+let bobosLoading = false;
+const ALL_SEND_DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const BOBO_SEND_DAYS = ['mon', 'fri'];
+
+function isSharedFileTemplate() {
+  return templateMode === 'weekly' || templateMode === 'bobos';
+}
 let dailySubjectHint = '';
 let sportsConnected = false;
 let corrlinksConnected = false;
@@ -595,11 +607,12 @@ let sendHistorySelectedId = null;
 let loopScheduleState = {
   enabled: false,
   sendTime: '02:05',
-  sendTimes: ['02:05', '08:05', '09:30', '10:05', '11:30', '12:05'],
+  sendTimes: ['02:05', '08:05', '09:00', '09:30', '10:05', '11:30', '12:05'],
   sendKind: 'daily',
   sendKindByTime: {
     '02:05': 'daily',
     '08:05': 'daily',
+    '09:00': 'bobos_nfl',
     '09:30': 'weekly_cfb',
     '10:05': 'daily',
     '11:30': 'weekly_cfb',
@@ -608,10 +621,20 @@ let loopScheduleState = {
   saveLocalByTime: {
     '02:05': true,
     '08:05': false,
+    '09:00': false,
     '09:30': false,
     '10:05': false,
     '11:30': false,
     '12:05': false,
+  },
+  sendDaysByTime: {
+    '02:05': ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
+    '08:05': ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
+    '09:00': ['mon', 'fri'],
+    '09:30': ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
+    '10:05': ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
+    '11:30': ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
+    '12:05': ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
   },
   lastFiredNyDate: null,
   lastFiredByTime: {},
@@ -1442,7 +1465,7 @@ function snapshotFileSelection() {
 function filesFromSnapshot(inmate, snapshot = loopFileSnapshot) {
   const keys = Array.isArray(snapshot?.keys) ? snapshot.keys : [];
   const parts = Array.isArray(snapshot?.parts) ? snapshot.parts : [];
-  if (templateMode === 'weekly') {
+  if (isSharedFileTemplate()) {
     const all = currentSendableFiles(inmate);
     if (!keys.length && !parts.length) return [];
     const byKey = all.filter((file, index) =>
@@ -1471,6 +1494,7 @@ function currentTemplateSubject() {
 
 function currentSendableFiles(inmate) {
   if (templateMode === 'weekly') return Array.isArray(weeklyCache.updates) ? weeklyCache.updates : [];
+  if (templateMode === 'bobos') return Array.isArray(bobosCache.updates) ? bobosCache.updates : [];
   return inmate?.inmate_exchange?.sendable || [];
 }
 
@@ -1490,6 +1514,25 @@ function buildTemplatePayload(inmate = selectedInmate(), snapshot = null) {
       mode: 'weekly',
       league: weeklyLeague,
       subject: weeklyCache.subject || weeklyLeague,
+      files,
+    };
+  }
+  if (templateMode === 'bobos') {
+    const resolved = snapshot
+      ? filesFromSnapshot(inmate, snapshot)
+      : selectedExchangeFiles(inmate);
+    const files = (resolved || []).map((file, index) => ({
+      part: file.part || index + 1,
+      filename: file.filename || `nfl-${index + 1}.txt`,
+      url: file.url,
+      characters: file.characters ?? (file.text ? String(file.text).length : null),
+      text: file.text || '',
+      date: file.date || bobosCache.date || null,
+    }));
+    return {
+      mode: 'bobos',
+      league: 'NFL',
+      subject: dailySubjectHint || null,
       files,
     };
   }
@@ -1533,6 +1576,11 @@ function syncTemplateControls() {
     } else if (templateMode === 'weekly' && weeklyLoading) {
       weekMeta.hidden = false;
       weekMeta.textContent = 'Loading weekly update…';
+    } else if (templateMode === 'bobos') {
+      weekMeta.hidden = false;
+      weekMeta.textContent = bobosLoading
+        ? 'Loading BOBO NFL…'
+        : `BOBO file ${bobosCache.date || '—'} · Friday uses Thursday · Monday uses Sunday`;
     } else {
       weekMeta.hidden = true;
       weekMeta.textContent = '';
@@ -1557,6 +1605,10 @@ async function refreshActiveTemplateFiles() {
     await loadWeeklyTemplate({ force: true });
     return selectedInmate();
   }
+  if (templateMode === 'bobos') {
+    await loadBobosTemplate({ force: true });
+    return selectedInmate();
+  }
   await syncCorrlinksAccountsQuiet({ reason: 'preflight', force: true });
   return selectedInmate();
 }
@@ -1577,7 +1629,7 @@ async function copySendableFile(file, { order = 1 } = {}) {
   const inmate = await refreshActiveTemplateFiles();
   const live = matchSendableFile(inmate, file, order);
   const filename = live?.filename || file?.filename || `part-${order}.txt`;
-  if (!live?.url) {
+  if (!live?.url && !(live?.text && String(live.text))) {
     toast(`No copy URL for ${filename}`, 'error');
     return;
   }
@@ -1591,6 +1643,7 @@ async function copySendableFile(file, { order = 1 } = {}) {
     const result = await window.api.previewExchangeFile({
       url: live.url,
       filename,
+      text: live.text || '',
     });
     if (!result?.ok) throw new Error(result?.message || 'Copy failed');
     const text = withContinuationPrefix(result.text || '', partNum);
@@ -1609,12 +1662,17 @@ async function downloadSendableFile(file, { order = 1 } = {}) {
   const inmate = await refreshActiveTemplateFiles();
   const live = matchSendableFile(inmate, file, order);
   const filename = live?.filename || file?.filename || `part-${order}.txt`;
-  if (!live?.url) {
+  if (!live?.url && !(live?.text && String(live.text))) {
     toast(`No download URL for ${filename}`, 'error');
     return;
   }
   const inmateId = inmate?.inmate_id || inmate?.id || 'inmate';
-  const prefix = templateMode === 'weekly' ? `${weeklyLeague}-weekly` : inmateId;
+  const prefix =
+    templateMode === 'weekly'
+      ? `${weeklyLeague}-weekly`
+      : templateMode === 'bobos'
+        ? 'bobos-nfl'
+        : inmateId;
   const suggestedName = `${prefix}-${filename}`.replace(/[^\w.\-]+/g, '_');
   const partNum = Number(live?.part) > 0 ? Number(live.part) : order;
   setStatusHint(`Downloading ${filename}…`);
@@ -1624,6 +1682,7 @@ async function downloadSendableFile(file, { order = 1 } = {}) {
       suggestedName,
       part: partNum,
       continuation: partNum > 1,
+      text: live.text || '',
     });
     if (result?.canceled) {
       setStatusHint('Download canceled');
@@ -1710,7 +1769,7 @@ function renderFilesList(
       copyBtn.textContent = 'Copy';
       copyBtn.title = file.url ? `Copy ${filename}` : 'No copy URL';
       copyBtn.setAttribute('aria-label', `Copy file ${order}`);
-      copyBtn.disabled = !file.url;
+      copyBtn.disabled = !file.url && !(file.text && String(file.text));
       copyBtn.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -1722,7 +1781,7 @@ function renderFilesList(
       downloadBtn.textContent = 'Download';
       downloadBtn.title = file.url ? `Download ${filename}` : 'No download URL';
       downloadBtn.setAttribute('aria-label', `Download file ${order}`);
-      downloadBtn.disabled = !file.url;
+      downloadBtn.disabled = !file.url && !(file.text && String(file.text));
       downloadBtn.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -1749,11 +1808,14 @@ function renderFilesList(
   if (filesEmpty) {
     const title = filesEmpty.querySelector('h3');
     const detail = filesEmpty.querySelector('p');
-    if (title) title.textContent = weeklyLoading ? 'Loading files…' : 'No sendable files';
+    const loadingFiles = weeklyLoading || bobosLoading;
+    if (title) title.textContent = loadingFiles ? 'Loading files…' : 'No sendable files';
     if (detail) {
       detail.textContent = weeklyLoading
         ? 'Fetching the weekly update from SportsData…'
-        : emptyMessage || 'This inmate has no exchange files ready to send.';
+        : bobosLoading
+          ? 'Fetching the BOBO NFL board…'
+          : emptyMessage || 'This inmate has no exchange files ready to send.';
     }
     filesEmpty.hidden = sendable.length > 0;
   }
@@ -1797,7 +1859,9 @@ function renderAccountMeta(inmate) {
   filesBadge.textContent =
     templateMode === 'weekly'
       ? `Weekly ${weeklyLeague}: ${sendable.length} file(s)`
-      : `Files: ${dailySendable.length} sendable`;
+      : templateMode === 'bobos'
+        ? `BOBO NFL: ${sendable.length} file(s)`
+        : `Files: ${dailySendable.length} sendable`;
   badgeRow.appendChild(filesBadge);
 
   if (templateMode === 'daily' && skipped.length) {
@@ -1874,7 +1938,9 @@ function renderAccountMeta(inmate) {
     emptyMessage:
       templateMode === 'weekly'
         ? `No ${weeklyLeague} weekly update file available.`
-        : 'No sendable files for this inmate.',
+        : templateMode === 'bobos'
+          ? bobosCache.message || 'No BOBO NFL file available.'
+          : 'No sendable files for this inmate.',
   });
 
   const canLogin = Boolean(
@@ -1943,12 +2009,62 @@ async function loadWeeklyTemplate({ force = false } = {}) {
   }
 }
 
+async function loadBobosTemplate({ force = false } = {}) {
+  if (templateMode !== 'bobos') return;
+  if (!force && bobosCache.updates.length) {
+    syncTemplateControls();
+    const inmate = selectedInmate();
+    if (inmate) renderAccountMeta(inmate);
+    return;
+  }
+  bobosLoading = true;
+  syncTemplateControls();
+  try {
+    const result = await window.api.fetchBobosNfl({});
+    if (!result?.ok) {
+      bobosCache = {
+        updates: [],
+        date: result?.date || null,
+        message: result?.message || 'BOBO NFL unavailable',
+      };
+      toast(result?.message || 'BOBO NFL unavailable', 'warn');
+      log(result?.message || 'BOBO NFL unavailable', 'warn');
+    } else {
+      bobosCache = {
+        updates: result.updates || [],
+        date: result.date || null,
+        message: result.message || '',
+      };
+      log(
+        `BOBO NFL loaded · ${bobosCache.updates.length} file(s)` +
+          (bobosCache.date ? ` · ${bobosCache.date}` : ''),
+        'success'
+      );
+    }
+  } catch (error) {
+    bobosCache = {
+      updates: [],
+      date: null,
+      message: error.message || String(error),
+    };
+    log(error.message || String(error), 'error');
+    toast(error.message || String(error), 'error');
+  } finally {
+    bobosLoading = false;
+    syncTemplateControls();
+    const inmate = selectedInmate();
+    if (inmate) renderAccountMeta(inmate);
+  }
+}
+
 async function setTemplateMode(mode) {
-  templateMode = mode === 'weekly' ? 'weekly' : 'daily';
+  templateMode = mode === 'weekly' ? 'weekly' : mode === 'bobos' ? 'bobos' : 'daily';
   syncTemplateControls();
   if (templateMode === 'weekly') {
     // Always re-hit SportsData weekly API on click (e.g. ?league=CFB).
     await loadWeeklyTemplate({ force: true });
+  } else if (templateMode === 'bobos') {
+    await loadBobosTemplate({ force: true });
   } else {
     const inmate = selectedInmate();
     if (inmate) renderAccountMeta(inmate);
@@ -3125,7 +3241,7 @@ async function startCorrlinksLogin(options = {}) {
   if (corrlinksLoginBusy) return null;
 
   // Daily send/login: file list + URLs only from latest corrlinks-accounts.
-  if (templateMode === 'daily') {
+  if (templateMode === 'daily' || templateMode === 'bobos') {
     inmate =
       (await refreshActiveTemplateFiles()) || selectedInmate() || inmate;
     assignment = resolveInmateLoginAssignment(inmate);
@@ -4576,6 +4692,12 @@ async function startCorrlinksCompose(inmate, options = {}) {
     toast(`No ${weeklyLeague} weekly file loaded — pick Weekly update again`, 'error');
     return null;
   }
+  if (template.mode === 'bobos' && !(bobosCache.updates || []).length) {
+    corrlinksLoginBusy = false;
+    updateActionButtons();
+    toast('No BOBO NFL file loaded — pick BOBO NFL again', 'error');
+    return null;
+  }
   if (send && !selectedFiles.length) {
     corrlinksLoginBusy = false;
     updateActionButtons();
@@ -4691,6 +4813,18 @@ async function startInmateLoop(options = {}) {
     if (preview) renderAccountMeta(preview);
     else renderFilesList(currentSendableFiles(null));
   }
+  if (templateMode === 'bobos') {
+    await loadBobosTemplate({ force: true });
+    if (!bobosCache.updates?.length) {
+      const detail = bobosCache.message || 'No BOBO NFL file available';
+      toast(detail, 'error');
+      log(detail, 'error');
+      return;
+    }
+    const preview = selectedInmate() || accounts[0] || null;
+    if (preview) renderAccountMeta(preview);
+    else renderFilesList(currentSendableFiles(null));
+  }
 
   // Capture checked files before the loop switches inmates (which re-renders the list).
   loopFileSnapshot = snapshotFileSelection();
@@ -4701,8 +4835,11 @@ async function startInmateLoop(options = {}) {
     : [];
   if (!selectedForLoop.length && templateMode === 'daily') {
     // Still allow loop if some inmates have matching parts — validate after regroup.
-  } else if (templateMode === 'weekly' && !loopFileSnapshot.keys.length) {
-    toast('Check at least one weekly file to send', 'warn');
+  } else if (isSharedFileTemplate() && !loopFileSnapshot.keys.length) {
+    toast(
+      templateMode === 'bobos' ? 'Check at least one BOBO file to send' : 'Check at least one weekly file to send',
+      'warn'
+    );
     return;
   }
   if (!loopFileSnapshot.keys.length && !loopFileSnapshot.parts.length) {
@@ -5215,7 +5352,7 @@ function collectUniqueLoopArchiveFiles(groups) {
       url: file.url ? String(file.url) : null,
     });
   };
-  if (templateMode === 'weekly') {
+  if (isSharedFileTemplate()) {
     const files = buildTemplatePayload(null, loopFileSnapshot)?.files || [];
     files.forEach((file, index) => add(file, index));
     return [...byPart.entries()]
@@ -5291,6 +5428,7 @@ function currentSendKindFromTemplate() {
   if (templateMode === 'weekly') {
     return String(weeklyLeague || '').toUpperCase() === 'CFB' ? 'weekly_cfb' : 'weekly_nfl';
   }
+  if (templateMode === 'bobos') return 'bobos_nfl';
   return 'daily';
 }
 
@@ -5302,12 +5440,15 @@ function applySendKindToTemplate(sendKind, { loadWeekly = true } = {}) {
   } else if (kind === 'weekly_cfb') {
     templateMode = 'weekly';
     weeklyLeague = 'CFB';
+  } else if (kind === 'bobos_nfl' || kind === 'bobos') {
+    templateMode = 'bobos';
   } else {
     templateMode = 'daily';
   }
   syncTemplateControls();
   if (loadWeekly && templateMode === 'weekly') void loadWeeklyTemplate({ force: false });
-  else if (templateMode === 'daily') void refreshDailySubjectHint();
+  else if (loadWeekly && templateMode === 'bobos') void loadBobosTemplate({ force: true });
+  else if (templateMode === 'daily' || templateMode === 'bobos') void refreshDailySubjectHint();
   updateActionButtons();
 }
 
@@ -6521,8 +6662,38 @@ function paintSettingsKindSegments(selected) {
   const kindEl = document.getElementById('settingsSendKindInput');
   if (kindEl) kindEl.value = kind;
   document.querySelectorAll('[data-kind-seg]').forEach((btn) => {
-    btn.classList.toggle('is-active', btn.getAttribute('data-kind-seg') === kind);
+    const on = btn.getAttribute('data-kind-seg') === kind;
+    btn.classList.toggle('is-active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
+}
+
+function defaultDaysForSettingsKind(kind) {
+  return String(kind || '') === 'bobos_nfl' ? BOBO_SEND_DAYS.slice() : ALL_SEND_DAYS.slice();
+}
+
+function paintSettingsDayChips(days) {
+  const selected = Array.isArray(days) && days.length ? days : ALL_SEND_DAYS;
+  document.querySelectorAll('[data-day-chip]').forEach((btn) => {
+    const day = btn.getAttribute('data-day-chip');
+    const on = selected.includes(day);
+    btn.classList.toggle('is-on', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
+function readSettingsDayChips() {
+  const days = [];
+  document.querySelectorAll('[data-day-chip]').forEach((btn) => {
+    if (btn.classList.contains('is-on')) days.push(btn.getAttribute('data-day-chip'));
+  });
+  return days.length ? days : ALL_SEND_DAYS.slice();
+}
+
+function formatSettingsDaysLabel(days) {
+  const list = Array.isArray(days) && days.length ? days : ALL_SEND_DAYS;
+  if (list.length === 7) return 'Every day';
+  return list.map((d) => String(d).charAt(0).toUpperCase() + String(d).slice(1)).join(', ');
 }
 
 function paintSettingsSaveLocalToggle(on) {
@@ -6540,7 +6711,7 @@ function readSettingsSaveLocalToggle() {
   return Boolean(btn?.classList.contains('is-on'));
 }
 
-function fillSettingsTimeEditor(hhmm, sendKind = 'daily', saveLocal = false) {
+function fillSettingsTimeEditor(hhmm, sendKind = 'daily', saveLocal = false, sendDays = null) {
   const raw = String(hhmm || '02:00');
   const m = raw.match(/^(\d{1,2}):(\d{2})$/);
   let hour24 = 2;
@@ -6566,6 +6737,7 @@ function fillSettingsTimeEditor(hhmm, sendKind = 'daily', saveLocal = false) {
   }
   if (ampmEl) ampmEl.value = ampm;
   paintSettingsKindSegments(sendKind || 'daily');
+  paintSettingsDayChips(sendDays || defaultDaysForSettingsKind(sendKind));
   paintSettingsSaveLocalToggle(saveLocal);
   paintSettingsTimePreview();
 }
@@ -6579,8 +6751,8 @@ function setSettingsTimeEditMode(timeOrNull) {
   if (cancelBtn) cancelBtn.hidden = !settingsEditingTime;
   if (hint) {
     hint.textContent = settingsEditingTime
-      ? `Editing ${formatScheduleTime12h(settingsEditingTime)} · runs daily while Auto-send is on`
-      : 'New slot · runs daily while Auto-send is on';
+      ? `Editing ${formatScheduleTime12h(settingsEditingTime)} · fires on the selected NY days`
+      : 'New slot · pick days, or use every day for Daily / Weekly';
   }
   document.getElementById('settingsTimesEditor')?.classList.toggle('is-editing', Boolean(settingsEditingTime));
   paintLoopScheduleTimesList();
@@ -6590,7 +6762,8 @@ function beginEditSettingsSendTime(time) {
   const kind =
     loopScheduleState.sendKindByTime?.[time] || loopScheduleState.sendKind || 'daily';
   const saveLocal = Boolean(loopScheduleState.saveLocalByTime?.[time]);
-  fillSettingsTimeEditor(time, kind, saveLocal);
+  const sendDays = loopScheduleState.sendDaysByTime?.[time] || defaultDaysForSettingsKind(kind);
+  fillSettingsTimeEditor(time, kind, saveLocal, sendDays);
   setSettingsTimeEditMode(time);
   document.getElementById('settingsTimesEditor')?.scrollIntoView?.({ block: 'nearest' });
 }
@@ -6600,6 +6773,11 @@ async function saveSettingsSendTimeFromEditor() {
   const kindInput = document.getElementById('settingsSendKindInput');
   const sendKind = kindInput?.value || 'daily';
   const saveLocal = readSettingsSaveLocalToggle();
+  const sendDays = readSettingsDayChips();
+  if (!sendDays.length) {
+    toast('Pick at least one send day', 'warn');
+    return;
+  }
   const existing = Array.isArray(loopScheduleState.sendTimes) ? loopScheduleState.sendTimes : [];
 
   if (settingsEditingTime) {
@@ -6608,10 +6786,10 @@ async function saveSettingsSendTimeFromEditor() {
       return;
     }
     await saveLoopSchedulePartial({
-      updateSlot: { from: settingsEditingTime, to: value, sendKind, saveLocal },
+      updateSlot: { from: settingsEditingTime, to: value, sendKind, saveLocal, sendDays },
     });
     setSettingsTimeEditMode(null);
-    fillSettingsTimeEditor(value, sendKind, saveLocal);
+    fillSettingsTimeEditor(value, sendKind, saveLocal, sendDays);
     return;
   }
 
@@ -6627,6 +6805,7 @@ async function saveSettingsSendTimeFromEditor() {
     addTime: value,
     addSendKind: sendKind,
     addSaveLocal: saveLocal,
+    addSendDays: sendDays,
   });
 }
 
@@ -6635,7 +6814,7 @@ document.getElementById('btnSettingsAddTime')?.addEventListener('click', () => {
 });
 document.getElementById('btnSettingsCancelEdit')?.addEventListener('click', () => {
   setSettingsTimeEditMode(null);
-  fillSettingsTimeEditor('02:05', 'daily', true);
+  fillSettingsTimeEditor('02:05', 'daily', true, ALL_SEND_DAYS);
 });
 ['settingsSendHourInput', 'settingsSendMinuteInput', 'settingsSendAmPmInput'].forEach((id) => {
   document.getElementById(id)?.addEventListener('change', () => paintSettingsTimePreview());
@@ -6646,6 +6825,19 @@ document.querySelector('.settings-kind-segments')?.addEventListener('click', (ev
   const kind = btn.getAttribute('data-kind-seg');
   if (!kind) return;
   paintSettingsKindSegments(kind);
+  paintSettingsDayChips(defaultDaysForSettingsKind(kind));
+});
+document.querySelector('.settings-day-chips')?.addEventListener('click', (event) => {
+  const btn = event.target.closest('[data-day-chip]');
+  if (!btn) return;
+  const on = !btn.classList.contains('is-on');
+  const selected = readSettingsDayChips();
+  if (!on && selected.length <= 1) {
+    toast('Keep at least one send day', 'warn');
+    return;
+  }
+  btn.classList.toggle('is-on', on);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
 });
 document.getElementById('settingsSaveLocalToggle')?.addEventListener('click', () => {
   paintSettingsSaveLocalToggle(!readSettingsSaveLocalToggle());
@@ -6857,6 +7049,9 @@ document.getElementById('btnTemplateDaily')?.addEventListener('click', () => {
 });
 document.getElementById('btnTemplateWeekly')?.addEventListener('click', () => {
   setTemplateMode('weekly');
+});
+document.getElementById('btnTemplateBobos')?.addEventListener('click', () => {
+  setTemplateMode('bobos');
 });
 document.getElementById('btnLeagueNfl')?.addEventListener('click', () => {
   setWeeklyLeague('NFL');
@@ -7574,6 +7769,7 @@ function scheduleSendKindLabel(kind) {
   const key = String(kind || 'daily');
   if (key === 'weekly_nfl') return 'Weekly NFL';
   if (key === 'weekly_cfb') return 'Weekly CFB';
+  if (key === 'bobos_nfl') return 'BOBO NFL';
   return 'Daily';
 }
 
@@ -7608,8 +7804,10 @@ function paintLoopScheduleTimesList() {
   const times = Array.isArray(loopScheduleState.sendTimes) ? loopScheduleState.sendTimes : [];
   const kindMap = loopScheduleState.sendKindByTime || {};
   const saveMap = loopScheduleState.saveLocalByTime || {};
+  const daysMap = loopScheduleState.sendDaysByTime || {};
   const firedMap = loopScheduleState.lastFiredByTime || {};
   const today = loopScheduleClock?.date || null;
+  const todayWeekday = String(loopScheduleClock?.weekday || '').toLowerCase().slice(0, 3);
   const filter = String(filterEl?.value || '')
     .trim()
     .toLowerCase();
@@ -7619,11 +7817,13 @@ function paintLoopScheduleTimesList() {
         const label = scheduleSendKindLabel(kind).toLowerCase();
         const display = formatScheduleTime12h(time).toLowerCase();
         const local = saveMap[time] ? 'local' : '';
+        const daysLabel = formatSettingsDaysLabel(daysMap[time] || defaultDaysForSettingsKind(kind)).toLowerCase();
         return (
           time.toLowerCase().includes(filter) ||
           display.includes(filter) ||
           label.includes(filter) ||
-          local.includes(filter)
+          local.includes(filter) ||
+          daysLabel.includes(filter)
         );
       })
     : times;
@@ -7634,23 +7834,30 @@ function paintLoopScheduleTimesList() {
     const index = times.indexOf(time) + 1;
     const kind = kindMap[time] || loopScheduleState.sendKind || 'daily';
     const kindLabel = scheduleSendKindLabel(kind);
+    const days = daysMap[time] || defaultDaysForSettingsKind(kind);
+    const daysLabel = formatSettingsDaysLabel(days);
+    const runsToday = !todayWeekday || days.includes(todayWeekday);
     const saveLocal = Boolean(saveMap[time]);
     const firedToday = today && firedMap[time] === today;
     const [hh, mm] = String(time).split(':').map(Number);
     const targetMinutes = (Number(hh) || 0) * 60 + (Number(mm) || 0);
     const nowMinutes = Number(loopScheduleClock?.minutes);
     const missedToday =
+      runsToday &&
       !firedToday &&
       today &&
       Number.isFinite(nowMinutes) &&
       nowMinutes > targetMinutes + 2;
     let todayStatus = 'Pending';
     let todayClass = 'is-pending';
-    if (firedToday) {
+    if (!runsToday) {
+      todayStatus = 'Skip';
+      todayClass = 'is-missed';
+    } else if (firedToday) {
       todayStatus = 'Sent';
       todayClass = 'is-sent';
     } else if (missedToday) {
-      todayStatus = 'Tomorrow';
+      todayStatus = 'Later';
       todayClass = 'is-missed';
     }
     const canRemove = times.length > 1;
@@ -7662,6 +7869,7 @@ function paintLoopScheduleTimesList() {
       <td class="settings-time-index tabular">${index}</td>
       <td><span class="settings-time-value">${escapeHtml(display)}</span></td>
       <td><span class="settings-kind-pill">${escapeHtml(kindLabel)}</span></td>
+      <td><span class="settings-days-label">${escapeHtml(daysLabel)}</span></td>
       <td>
         <span class="settings-local-pill ${saveLocal ? 'is-on' : ''}">
           ${saveLocal ? 'Yes' : 'No'}
@@ -8052,6 +8260,7 @@ async function resendHistoryFailedFile(run, row, file) {
   }
   applySendKindToTemplate(run?.sendKind || 'daily', { loadWeekly: true });
   if (templateMode === 'weekly') await loadWeeklyTemplate({ force: false });
+  if (templateMode === 'bobos') await loadBobosTemplate({ force: true });
   setMainTab('automate');
   selectInmate(inmate.id);
   const sendable = currentSendableFiles(inmate);

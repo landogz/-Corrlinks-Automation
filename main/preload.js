@@ -95,6 +95,7 @@ contextBridge.exposeInMainWorld('api', {
   archiveExchangeHistory: (payload) => ipcRenderer.invoke('exchange:archiveFromLoop', payload || {}),
   generateExchangeAll: (payload) => ipcRenderer.invoke('exchange:generateAll', payload),
   fetchExchangeWeekly: (payload) => ipcRenderer.invoke('exchange:weekly', payload),
+  fetchBobosNfl: (payload) => ipcRenderer.invoke('exchange:bobosNfl', payload || {}),
   previewExchangeFile: (payload) => ipcRenderer.invoke('exchange:preview', payload),
   downloadExchangeFile: (payload) => ipcRenderer.invoke('exchange:download', payload),
   getUpdateStatus: () => ipcRenderer.invoke('update:getStatus'),

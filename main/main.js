@@ -3,6 +3,12 @@ const fs = require('fs/promises');
 const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme } = require('electron');
 const { SportsDataClient } = require('./sportsdataClient');
 const {
+  fetchBobosNflBoard,
+  getBobosSession,
+  rewriteBobosFileUrl,
+  resetBobosSession,
+} = require('./bobos/client');
+const {
   loginToCorrlinks,
   loginInmate,
   loginAccount,
@@ -22,6 +28,7 @@ const {
 } = require('./corrlinksLogin');
 const {
   getSportsDataConfig,
+  getBobosBaseUrl,
   getAppTimezone,
   envPath,
   saveSportsDataCredentials,
@@ -92,6 +99,24 @@ let controlWindow = null;
 let uiPreferences = { theme: 'auto', density: 'comfortable', typeScale: 'default' };
 let cachedAccounts = [];
 const sportsData = new SportsDataClient();
+
+function isBobosFileUrl(url) {
+  const key = String(url || '');
+  const base = getBobosBaseUrl();
+  return (
+    Boolean(key) &&
+    (key.startsWith(base) || /\/storage\/bobos\//i.test(key) || /:8001\//.test(key))
+  );
+}
+
+async function fetchAnyExchangeFileText(url) {
+  if (isBobosFileUrl(url)) {
+    const rewritten = rewriteBobosFileUrl(url, getBobosBaseUrl()) || url;
+    return getBobosSession().fetchExchangeFileText(rewritten);
+  }
+  return sportsData.fetchExchangeFileText(url);
+}
+
 // Force-stop can leave a timer/listener touching a destroyed WebContents. Swallow
 // that specific main-process crash so Electron does not show the fatal dialog.
 process.on('uncaughtException', (error) => {
@@ -469,6 +494,7 @@ function registerIpc() {
   ipcMain.handle('config:verifySportsData', async () => {
     try {
       sportsData.resetSession();
+      resetBobosSession();
       const result = await sportsData.login();
       return {
         ok: true,
@@ -477,6 +503,7 @@ function registerIpc() {
       };
     } catch (error) {
       sportsData.resetSession();
+      resetBobosSession();
       return {
         ok: false,
         message: error.message || 'SportsData login failed — check email/password',
@@ -488,6 +515,7 @@ function registerIpc() {
     try {
       forceCloseCorrWindow();
       sportsData.resetSession();
+      resetBobosSession();
       cachedAccounts = [];
       clearCorrlinksVerifyCache();
       const cleared = clearSportsDataCredentials();
@@ -577,7 +605,7 @@ function registerIpc() {
         }
         const template = resolveTemplateOptions(payload, inmate);
         status = await loginInmate(inmate, {
-          fetchFileText: (url) => sportsData.fetchExchangeFileText(url),
+          fetchFileText: (url) => fetchAnyExchangeFileText(url),
           subject: template.subject,
           exchangeFiles: template.exchangeFiles,
           send,
@@ -639,7 +667,7 @@ function registerIpc() {
         };
       }
       const status = await loginInmate(inmate, {
-        fetchFileText: (url) => sportsData.fetchExchangeFileText(url),
+        fetchFileText: (url) => fetchAnyExchangeFileText(url),
         subject: template.subject,
         exchangeFiles: template.exchangeFiles,
         send: true,
@@ -750,7 +778,7 @@ function registerIpc() {
         };
       }
       const status = await composeForInmate(inmate, {
-        fetchFileText: (url) => sportsData.fetchExchangeFileText(url),
+        fetchFileText: (url) => fetchAnyExchangeFileText(url),
         subject: template.subject,
         exchangeFiles: template.exchangeFiles,
         send,
@@ -806,13 +834,55 @@ function registerIpc() {
           files = sendable;
         }
       }
-      return await sportsData.prefetchExchangeFiles(files);
+      const boboFiles = files.filter((file) => isBobosFileUrl(file?.url) || file?.text);
+      const dailyFiles = files.filter((file) => !boboFiles.includes(file));
+      if (boboFiles.length) {
+        await Promise.all(
+          boboFiles.map(async (file) => {
+            if (file?.text && file?.url) {
+              getBobosSession().exchangeFileCache.set(String(file.url), {
+                text: String(file.text),
+                characters: String(file.text).length,
+                cachedAt: Date.now(),
+              });
+              return;
+            }
+            if (file?.url) await fetchAnyExchangeFileText(file.url);
+          })
+        );
+      }
+      if (!dailyFiles.length) return { ok: true, count: boboFiles.length };
+      return await sportsData.prefetchExchangeFiles(dailyFiles);
     } catch (error) {
       return { ok: false, message: error.message || 'Prefetch failed' };
     }
   });
   ipcMain.handle('corrlinks:zoom', async (_event, payload = {}) => zoomCorrlinksPanel(payload || {}));
   ipcMain.handle('corrlinks:hasSession', async () => hasCorrlinksPanelSession());
+
+  ipcMain.handle('exchange:bobosNfl', async (_event, payload = {}) => {
+    try {
+      const clock = nyClock();
+      const result = await fetchBobosNflBoard({
+        date: payload.date || null,
+        sendNyDate: payload.sendNyDate || clock.date,
+      });
+      return {
+        ok: Boolean(result?.ok),
+        updates: result?.updates || [],
+        date: result?.date || null,
+        empty: Boolean(result?.empty),
+        rows: result?.rows || 0,
+        message: result?.message || (result?.ok ? 'BOBO NFL board ready' : 'BOBO NFL unavailable'),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        updates: [],
+        message: error.message || 'Failed to load BOBO NFL board',
+      };
+    }
+  });
 
   ipcMain.handle('exchange:weekly', async (_event, payload = {}) => {
     try {
@@ -873,7 +943,7 @@ function registerIpc() {
           if (cached?.text != null) {
             return { text: cached.text, characters: cached.characters };
           }
-          const file = await sportsData.fetchExchangeFileText(url);
+          const file = await fetchAnyExchangeFileText(url);
           return { text: file.text, characters: file.characters };
         },
       });
@@ -936,7 +1006,17 @@ function registerIpc() {
         };
       }
       if (!payload.url) throw new Error('File URL or archive id is required');
-      const file = await sportsData.fetchExchangeFileText(payload.url);
+      if (payload.text != null && String(payload.text) !== '') {
+        return {
+          ok: true,
+          url: payload.url || null,
+          text: String(payload.text),
+          characters: String(payload.text).length,
+          date: payload.date || null,
+          filename: payload.filename || 'nfl.txt',
+        };
+      }
+      const file = await fetchAnyExchangeFileText(payload.url);
       return {
         ok: true,
         url: file.url,
@@ -972,7 +1052,10 @@ function registerIpc() {
             ? `inmate-exchange-${row.nyDate}-${row.filename}`
             : path.basename(file.localPath) || suggested);
       } else if (payload.url) {
-        const file = await sportsData.fetchExchangeFileText(payload.url);
+        const file =
+          payload.text != null && String(payload.text) !== ''
+            ? { text: String(payload.text) }
+            : await fetchAnyExchangeFileText(payload.url);
         text = applyContinuationPrefix(file.text || '', {
           part: payload.part,
           continuation: payload.continuation,

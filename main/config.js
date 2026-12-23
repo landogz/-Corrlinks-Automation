@@ -181,6 +181,10 @@ function clearSportsDataCredentials() {
 // Saved UI credentials override empty/stale .env values
 applyCredentialsToEnv(loadSavedCredentials());
 
+function getBobosBaseUrl() {
+  return String(process.env.BOBO_BASE_URL || 'https://sportsdata.com').replace(/\/$/, '');
+}
+
 function getSportsDataConfig() {
   const saved = loadSavedCredentials();
   const remembered = Boolean(saved.email && saved.password);
@@ -205,6 +209,7 @@ module.exports = {
   CORRLINKS,
   APP_TIMEZONE,
   getSportsDataConfig,
+  getBobosBaseUrl,
   getAppTimezone,
   resolveEnvPath,
   getCredentialsPath,

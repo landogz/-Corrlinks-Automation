@@ -5794,7 +5794,8 @@ async function downloadExchangeParts(
     : Array.isArray(exchange.skipped)
       ? exchange.skipped
       : [];
-  if (typeof fetchFileText !== 'function' || !sendable.length) {
+  const hasInlineText = sendable.some((file) => file?.text != null && String(file.text) !== '');
+  if ((!hasInlineText && typeof fetchFileText !== 'function') || !sendable.length) {
     return { exchangeParts: [], exchangeSkipped: skipped };
   }
   if (!quiet) {
@@ -5808,6 +5809,14 @@ async function downloadExchangeParts(
   }
   const exchangeParts = await Promise.all(
     sendable.map(async (file) => {
+      if (file?.text != null && String(file.text) !== '') {
+        return {
+          ...file,
+          text: String(file.text),
+          characters: file.characters ?? String(file.text).length,
+          cached: true,
+        };
+      }
       const got = await fetchFileText(file.url);
       return {
         ...file,
