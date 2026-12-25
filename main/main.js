@@ -49,6 +49,7 @@ const {
   resolveComposeSubject,
   normalizeWeeklyLeague,
   buildWeeklySubject,
+  buildBobosSubject,
 } = require('./subject');
 const { applyContinuationPrefix } = require('./exchangeFiles');
 const { setupAutoUpdater, registerUpdateIpc } = require('./updater');
@@ -160,9 +161,11 @@ function resolveTemplateOptions(payload = {}, inmate = null) {
     files = byKey.length ? byKey : byPart;
   }
   const subject =
-    template.subject ||
-    payload.subject ||
-    (mode === 'weekly' ? resolveComposeSubject({ mode: 'weekly', league }) : null);
+    mode === 'bobos'
+      ? buildBobosSubject()
+      : template.subject ||
+        payload.subject ||
+        (mode === 'weekly' ? resolveComposeSubject({ mode: 'weekly', league }) : null);
   return {
     mode,
     league,

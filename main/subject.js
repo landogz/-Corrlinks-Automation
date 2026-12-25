@@ -106,14 +106,19 @@ function buildWeeklySubject(league) {
   return normalizeWeeklyLeague(league) || 'Weekly';
 }
 
+/** BOBO NFL CorrLinks subject. */
+function buildBobosSubject() {
+  return 'NFL bobos';
+}
+
 /**
  * Resolve compose subject from template mode.
- * Daily → weekday subject; weekly → league name.
+ * Daily → weekday subject; weekly → league name; bobos → "NFL bobos".
  */
 function resolveComposeSubject({ mode, league, now } = {}) {
-  if (String(mode || '').toLowerCase() === 'weekly') {
-    return buildWeeklySubject(league);
-  }
+  const key = String(mode || '').toLowerCase();
+  if (key === 'weekly') return buildWeeklySubject(league);
+  if (key === 'bobos') return buildBobosSubject();
   return buildCorrlinksSubject(now, getAppTimezone());
 }
 
@@ -126,5 +131,6 @@ module.exports = {
   buildCorrlinksSubject,
   normalizeWeeklyLeague,
   buildWeeklySubject,
+  buildBobosSubject,
   resolveComposeSubject,
 };

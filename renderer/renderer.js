@@ -1489,6 +1489,7 @@ function filesFromSnapshot(inmate, snapshot = loopFileSnapshot) {
 
 function currentTemplateSubject() {
   if (templateMode === 'weekly') return weeklyCache.subject || weeklyLeague;
+  if (templateMode === 'bobos') return 'NFL bobos';
   return dailySubjectHint || '—';
 }
 
@@ -1532,7 +1533,7 @@ function buildTemplatePayload(inmate = selectedInmate(), snapshot = null) {
     return {
       mode: 'bobos',
       league: 'NFL',
-      subject: dailySubjectHint || null,
+      subject: 'NFL bobos',
       files,
     };
   }
@@ -1562,7 +1563,7 @@ function syncTemplateControls() {
   const subjectHint = document.getElementById('templateSubjectHint');
   if (subjectHint) {
     subjectHint.textContent =
-      templateMode === 'weekly'
+      templateMode === 'weekly' || templateMode === 'bobos'
         ? `Subject: ${currentTemplateSubject()}`
         : `Subject: ${dailySubjectHint || '—'}`;
   }

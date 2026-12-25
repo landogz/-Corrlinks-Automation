@@ -4,7 +4,13 @@
  */
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
-const { buildCorrlinksSubject, getAppTimezone, zonedParts } = require('../main/subject');
+const {
+  buildCorrlinksSubject,
+  buildBobosSubject,
+  resolveComposeSubject,
+  getAppTimezone,
+  zonedParts,
+} = require('../main/subject');
 
 function assert(cond, msg) {
   if (!cond) {
@@ -49,6 +55,10 @@ for (const [label, iso, expected] of samples) {
     `${label} ${iso} → expected "${expected}", got "${got}" (${parts.weekday} ${parts.hour}:${String(parts.minute).padStart(2, '0')})`
   );
 }
+
+assert(buildBobosSubject() === 'NFL bobos', 'bobo subject');
+assert(resolveComposeSubject({ mode: 'bobos' }) === 'NFL bobos', 'bobo compose subject');
+assert(resolveComposeSubject({ mode: 'weekly', league: 'NFL' }) === 'NFL', 'weekly subject unchanged');
 
 console.log('smoke-subject: ok');
 process.exit(0);

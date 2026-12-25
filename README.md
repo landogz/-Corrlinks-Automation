@@ -7,13 +7,13 @@ Desktop app that loads CorrLinks inmate accounts from SportsData, logs into Corr
 
 ## Download
 
-Get the latest installers from the [Releases](https://github.com/landogz/-Corrlinks-Automation/releases/latest) page (current: **v0.1.77**):
+Get the latest installers from the [Releases](https://github.com/landogz/-Corrlinks-Automation/releases/latest) page (current: **v0.1.78**):
 
 | Platform | File |
 | --- | --- |
-| macOS (Apple Silicon) | `Inside-Scores-0.1.77-arm64.dmg` / `-arm64-mac.zip` |
-| macOS (Intel) | `Inside-Scores-0.1.77.dmg` / `-mac.zip` |
-| Windows | `Inside-Scores-Setup-0.1.77.exe` or portable `Inside-Scores-0.1.77.exe` |
+| macOS (Apple Silicon) | `Inside-Scores-0.1.78-arm64.dmg` / `-arm64-mac.zip` |
+| macOS (Intel) | `Inside-Scores-0.1.78.dmg` / `-mac.zip` |
+| Windows | `Inside-Scores-Setup-0.1.78.exe` or portable `Inside-Scores-0.1.78.exe` |
 
 GitHub release assets use **hyphenated** names (for electron-updater). Local `release/` builds may still show spaces (`Inside Scores …`).
 
@@ -35,11 +35,11 @@ xattr -dr com.apple.quarantine "/Applications/Inside Scores.app"
 
 ## Install on Windows
 
-1. Run `Inside-Scores-Setup-0.1.77.exe`.
+1. Run `Inside-Scores-Setup-0.1.78.exe`.
 2. If SmartScreen appears, click **More info** then **Run anyway**.
 3. Open **Inside Scores** from the Start menu.
 
-Portable `Inside-Scores-0.1.77.exe` runs without installing — put `.env` next to the `.exe` if you use one.
+Portable `Inside-Scores-0.1.78.exe` runs without installing — put `.env` next to the `.exe` if you use one.
 
 ## Configuration
 
@@ -140,6 +140,8 @@ CORRLINKS_ALLOW_SEND=0
 | Otherwise | today only — e.g. `tue` / `fri` |
 
 The on-screen subject hint refreshes every minute; compose/send always computes the subject live.
+
+**Weekly NFL / CFB** subjects are the league name (`NFL` or `CFB`). **BOBO NFL** subject is always `NFL bobos`.
 
 ### Workspace validation
 
